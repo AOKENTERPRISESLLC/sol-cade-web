@@ -301,6 +301,92 @@
     letter-spacing:.1em;
   }
   #sound-toggle:hover { border-color:var(--sol-cyan); color:var(--sol-cyan); }
+
+  /* Hi-score initials entry */
+  #initials-overlay {
+    position:absolute;
+    top:0; left:0; right:0; bottom:0;
+    display:none;
+    flex-direction:column;
+    align-items:center;
+    justify-content:center;
+    background: rgba(6,6,13,0.92);
+    z-index:15;
+    gap:14px;
+    padding:24px;
+    line-height:1.4;
+  }
+  #initials-overlay.active { display:flex; }
+  .initials-title {
+    font-family:'Orbitron',sans-serif;
+    font-size:18px;
+    font-weight:900;
+    color:var(--sol-green);
+    letter-spacing:.15em;
+    text-shadow: 0 0 20px rgba(20,241,149,.4);
+  }
+  .initials-score {
+    font-family:'Orbitron',sans-serif;
+    font-size:28px;
+    font-weight:700;
+    color:var(--sol-cyan);
+  }
+  .initials-chars { display:flex; gap:8px; margin:8px 0; }
+  .initial-slot {
+    width:32px; height:42px;
+    border:2px solid var(--sol-purple);
+    display:flex; align-items:center; justify-content:center;
+    font-family:'Orbitron',sans-serif;
+    font-size:24px;
+    font-weight:900;
+    color:var(--sol-green);
+    background:rgba(153,69,255,.08);
+    border-radius:3px;
+  }
+  .initial-slot.active {
+    border-color:var(--sol-green);
+    background:rgba(20,241,149,.12);
+    animation: blink 0.6s step-end infinite;
+  }
+  .initials-hint { font-size:10px; color:var(--text-dim); letter-spacing:.12em; }
+  .initials-hint span { color:var(--sol-cyan); }
+
+  /* Shared arcade initials-touch + leaderboard styles */
+  .initials-touch { display:flex; gap:8px; margin-top:4px; }
+  .init-btn {
+    padding:10px 16px;
+    background:var(--sol-panel);
+    border:1px solid var(--sol-border);
+    color:var(--sol-cyan);
+    font-family:'Orbitron',sans-serif;
+    font-size:14px;
+    border-radius:6px;
+    cursor:pointer;
+    -webkit-tap-highlight-color:transparent;
+    touch-action:manipulation;
+  }
+  .init-btn:active { background:var(--sol-border); }
+  .init-btn.ok { border-color:var(--sol-green); color:var(--sol-green); }
+  #board-list { margin:6px 0; min-width:240px; line-height:1.5; }
+  .board-title {
+    font-family:'Orbitron',sans-serif;
+    font-size:11px;
+    font-weight:700;
+    letter-spacing:.25em;
+    color:var(--sol-green);
+    text-align:center;
+    margin-bottom:6px;
+  }
+  .board-row {
+    display:flex;
+    justify-content:space-between;
+    gap:24px;
+    font-size:11px;
+    color:var(--text-dim);
+    letter-spacing:.08em;
+    padding:1px 0;
+  }
+  .board-row span:last-child { color:var(--sol-cyan); }
 </style>
 </head>
 <body>
@@ -329,6 +415,7 @@
       <div class="overlay-logo">SOL<span>Breaker</span></div>
       <div class="overlay-sub">SOL-Cade Alpha</div>
       <div class="brick-demo" id="demo-bricks"></div>
+      <div id="board-list"></div>
       <div id="overlay-result" style="display:none; text-align:center;">
         <div class="overlay-score-label">Final Score</div>
         <div class="overlay-score" id="overlay-score-val">0</div>
@@ -339,6 +426,23 @@
         <span style="color:var(--sol-cyan)">&larr; &rarr;</span> Move &nbsp;
         <span style="color:var(--sol-purple)">SPACE</span> Launch &nbsp;
         <span style="color:var(--text-dim)">P</span> Pause
+      </div>
+    </div>
+
+    <!-- Hi-score initials entry -->
+    <div id="initials-overlay">
+      <div class="initials-title">ENTER YOUR INITIALS</div>
+      <div class="initials-score" id="initials-score-display">0</div>
+      <div class="initials-chars" id="initials-chars"></div>
+      <div class="initials-touch">
+        <button class="init-btn" id="init-up">&#9650;</button>
+        <button class="init-btn" id="init-down">&#9660;</button>
+        <button class="init-btn" id="init-left">&#9664;</button>
+        <button class="init-btn" id="init-right">&#9654;</button>
+        <button class="init-btn ok" id="init-ok">OK</button>
+      </div>
+      <div class="initials-hint">
+        <span>&uarr; &darr; &larr; &rarr;</span> / TAP &nbsp; <span>ENTER / OK</span> CONFIRM
       </div>
     </div>
   </div>
@@ -604,7 +708,14 @@ const PADDLE_RADIUS = 5;
 const BALL_R = 5;
 const BALL_BASE_SPEED = 280;
 
-let hiScore = parseInt(localStorage.getItem('solBreakHi')) || 0;
+// Storage that can never take the game down (private mode, blocked storage, bad JSON)
+const store = {
+  get(k){ try { return localStorage.getItem(k); } catch(e){ return null; } },
+  set(k,v){ try { localStorage.setItem(k,v); } catch(e){} }
+};
+
+let hiScore = parseInt(store.get('solBreakHi')) || 0;
+let prevHi = hiScore; // what the record was when this run started
 let state = 'idle', paused = false;
 let score = 0, lives = 3, level = 1;
 let paddle, ball, bricks, particles, ballTrail;
@@ -688,9 +799,13 @@ function initGame(){
 }
 
 function nextLevel(){
+  // Carry 75% of earned speed into the next level (capped) — the ramp used
+  // to reset to near-base every level, making level 2 easier than late level 1
+  const carried = Math.min(480, Math.max(BALL_BASE_SPEED + level*15, ball.speed * 0.75));
   level++;
   initBricks();
   resetBall();
+  ball.speed = carried;
   powerups = [];
   paddleW = PADDLE_W;
   comboCount = 0;
@@ -724,7 +839,8 @@ function triggerShake(intensity, dur){
 // ── Update HUD ───────────────────────────────────────────────────
 function updateHUD(){
   document.getElementById('hud-score').textContent = score.toLocaleString();
-  document.getElementById('hud-hi').textContent = Math.max(score, hiScore).toLocaleString();
+  // Attract-mode demo points must not masquerade as a hi-score
+  document.getElementById('hud-hi').textContent = (attractMode ? hiScore : Math.max(score, hiScore)).toLocaleString();
   document.getElementById('level-num').textContent = level;
   const ld = document.getElementById('lives-display');
   ld.innerHTML = '';
@@ -742,6 +858,97 @@ function rectCircle(rx, ry, rw, rh, cx, cy, cr){
   const dx = cx - closestX;
   const dy = cy - closestY;
   return (dx*dx + dy*dy) < (cr*cr);
+}
+
+// ── Unified ball physics ─────────────────────────────────────────
+// Every ball — main or extra — hits with the same rules: combo, speed
+// ramp, powerup drops, SFX. Extra balls used to be mute second-class
+// citizens that triggered none of it.
+function brickHitBy(b, brick){
+  brick.alive = false;
+  score += brick.pts;
+
+  comboCount++;
+  comboTimer = 1.5;
+  if(comboCount > 1) score += comboCount * 5;
+
+  hitCount++;
+  if(hitCount % 4 === 0){
+    b.speed = Math.min(b.speed * 1.05, 600);
+    const mag = Math.sqrt(b.dx*b.dx + b.dy*b.dy);
+    if(mag > 0){ b.dx = (b.dx/mag) * b.speed; b.dy = (b.dy/mag) * b.speed; }
+  }
+
+  SFX.brickBreak(brick.row);
+  spawnParticles(brick.x + brick.w/2, brick.y + brick.h/2, brick.color, 8);
+
+  if(Math.random() < POWERUP_CHANCE){
+    const ptype = POWERUP_TYPES[Math.floor(Math.random() * POWERUP_TYPES.length)];
+    powerups.push({
+      x: brick.x + brick.w/2,
+      y: brick.y + brick.h/2,
+      type: ptype.type, label: ptype.label, color: ptype.color, desc: ptype.desc
+    });
+  }
+
+  // Bounce via overlap depth
+  const overlapLeft = (b.x + b.r) - brick.x;
+  const overlapRight = (brick.x + brick.w) - (b.x - b.r);
+  const overlapTop = (b.y + b.r) - brick.y;
+  const overlapBottom = (brick.y + brick.h) - (b.y - b.r);
+  if(Math.min(overlapLeft, overlapRight) < Math.min(overlapTop, overlapBottom)) b.dx = -b.dx;
+  else b.dy = -b.dy;
+
+  updateHUD();
+}
+
+function stepBall(b, sdt){
+  b.x += b.dx * sdt;
+  b.y += b.dy * sdt;
+
+  if(b.x - b.r <= 0){ b.x = b.r; b.dx = Math.abs(b.dx); SFX.wallBounce(); }
+  if(b.x + b.r >= W){ b.x = W - b.r; b.dx = -Math.abs(b.dx); SFX.wallBounce(); }
+  if(b.y - b.r <= 0){ b.y = b.r; b.dy = Math.abs(b.dy); SFX.wallBounce(); }
+
+  if(b.y - b.r > H) return 'fell';
+
+  // Paddle
+  if(b.dy > 0 &&
+     b.y + b.r >= PADDLE_Y &&
+     b.y + b.r <= PADDLE_Y + PADDLE_H + 4 &&
+     b.x >= paddle.x - b.r &&
+     b.x <= paddle.x + paddleW + b.r){
+    const hitPos = ((b.x - paddle.x) / paddleW) * 2 - 1;
+    const clampedHit = Math.max(-0.9, Math.min(0.9, hitPos));
+    const angle = -Math.PI/2 + clampedHit * (Math.PI/3);
+    b.dx = Math.cos(angle) * b.speed;
+    b.dy = Math.sin(angle) * b.speed;
+    b.y = PADDLE_Y - b.r - 1;
+    SFX.paddleHit(clampedHit);
+    triggerShake(2, 0.05);
+  }
+
+  // Bricks (one per substep)
+  for(let i=0; i<bricks.length; i++){
+    const brick = bricks[i];
+    if(!brick.alive) continue;
+    if(rectCircle(brick.x, brick.y, brick.w, brick.h, b.x, b.y, b.r)){
+      brickHitBy(b, brick);
+      break;
+    }
+  }
+  return null;
+}
+
+// Substeps keep each move ≤8px — at 600px/s with dt clamped to 0.05s a
+// single step could jump 30px, sailing through 16px bricks and the paddle
+function moveBall(b, dt){
+  const steps = Math.max(1, Math.ceil((b.speed * dt) / 8));
+  const sdt = dt / steps;
+  for(let s=0; s<steps; s++){
+    if(stepBall(b, sdt) === 'fell') return 'fell';
+  }
+  return null;
 }
 
 // ── Game loop ────────────────────────────────────────────────────
@@ -788,135 +995,39 @@ function update(dt){
   // Ball trail
   ballTrail.push({x: ball.x, y: ball.y, life: 0.15});
 
-  // Move ball
-  ball.x += ball.dx * dt;
-  ball.y += ball.dy * dt;
-
-  // Wall collisions
-  if(ball.x - ball.r <= 0){
-    ball.x = ball.r;
-    ball.dx = Math.abs(ball.dx);
-    SFX.wallBounce();
-  }
-  if(ball.x + ball.r >= W){
-    ball.x = W - ball.r;
-    ball.dx = -Math.abs(ball.dx);
-    SFX.wallBounce();
-  }
-  if(ball.y - ball.r <= 0){
-    ball.y = ball.r;
-    ball.dy = Math.abs(ball.dy);
-    SFX.wallBounce();
-  }
-
-  // Ball falls off bottom
-  if(ball.y - ball.r > H){
-    lives--;
-    updateHUD();
-    if(lives <= 0){
+  // Move main ball (substepped — no tunneling)
+  if(moveBall(ball, dt) === 'fell'){
+    if(balls.length > 0){
+      // A survivor gets promoted — you only lose a life when the LAST ball dies
+      ball = balls.pop();
+    } else {
+      lives--;
+      updateHUD();
       if(attractMode){
-        // Restart attract
-        initGame();
-        state = 'playing';
+        // The demo dies once, then hands the floor back to the title
+        exitAttract();
         return;
       }
       SFX.loseLife();
-      gameOver();
+      if(lives <= 0){
+        gameOver();
+        return;
+      }
+      resetBall();
       return;
     }
-    SFX.loseLife();
-    resetBall();
-    return;
   }
 
-  // Paddle collision
-  if(ball.dy > 0 &&
-     ball.y + ball.r >= PADDLE_Y &&
-     ball.y + ball.r <= PADDLE_Y + PADDLE_H + 4 &&
-     ball.x >= paddle.x - ball.r &&
-     ball.x <= paddle.x + paddleW + ball.r){
-    // Where on paddle? -1 (left edge) to 1 (right edge)
-    const hitPos = ((ball.x - paddle.x) / paddleW) * 2 - 1;
-    const clampedHit = Math.max(-0.9, Math.min(0.9, hitPos));
-    // Angle: -150 deg (left) to -30 deg (right)
-    const angle = -Math.PI/2 + clampedHit * (Math.PI/3);
-    ball.dx = Math.cos(angle) * ball.speed;
-    ball.dy = Math.sin(angle) * ball.speed;
-    ball.y = PADDLE_Y - ball.r - 1;
-    SFX.paddleHit(clampedHit);
-    triggerShake(2, 0.05);
+  // Extra balls — same physics, same rules
+  for(let i=balls.length-1; i>=0; i--){
+    if(moveBall(balls[i], dt) === 'fell') balls.splice(i, 1);
   }
 
-  // Brick collision
-  for(let i=0; i<bricks.length; i++){
-    const b = bricks[i];
-    if(!b.alive) continue;
-    if(rectCircle(b.x, b.y, b.w, b.h, ball.x, ball.y, ball.r)){
-      b.alive = false;
-      score += b.pts;
-
-      // Combo
-      comboCount++;
-      comboTimer = 1.5;
-      if(comboCount > 1){
-        score += comboCount * 5; // combo bonus
-      }
-
-      // OG speed-up: every 4 hits, ball gets faster
-      hitCount++;
-      if(hitCount % 4 === 0){
-        ball.speed = Math.min(ball.speed * 1.05, 600);
-        const spd = ball.speed;
-        const mag = Math.sqrt(ball.dx*ball.dx + ball.dy*ball.dy);
-        ball.dx = (ball.dx/mag) * spd;
-        ball.dy = (ball.dy/mag) * spd;
-      }
-
-      SFX.brickBreak(b.row);
-      spawnParticles(b.x + b.w/2, b.y + b.h/2, b.color, 8);
-
-      // Power-up drop chance
-      if(Math.random() < POWERUP_CHANCE){
-        const ptype = POWERUP_TYPES[Math.floor(Math.random() * POWERUP_TYPES.length)];
-        powerups.push({
-          x: b.x + b.w/2,
-          y: b.y + b.h/2,
-          type: ptype.type,
-          label: ptype.label,
-          color: ptype.color,
-          desc: ptype.desc
-        });
-      }
-
-      // Determine bounce direction
-      // Check which side the ball hit from
-      const ballPrevX = ball.x - ball.dx * dt;
-      const ballPrevY = ball.y - ball.dy * dt;
-
-      // Horizontal penetration
-      const overlapLeft = (ball.x + ball.r) - b.x;
-      const overlapRight = (b.x + b.w) - (ball.x - ball.r);
-      const overlapTop = (ball.y + ball.r) - b.y;
-      const overlapBottom = (b.y + b.h) - (ball.y - ball.r);
-
-      const minOverlapX = Math.min(overlapLeft, overlapRight);
-      const minOverlapY = Math.min(overlapTop, overlapBottom);
-
-      if(minOverlapX < minOverlapY){
-        ball.dx = -ball.dx;
-      } else {
-        ball.dy = -ball.dy;
-      }
-
-      updateHUD();
-      break; // one brick per frame
-    }
-  }
-
-  // Check level clear
+  // Level clear — one check, all balls counted
   if(bricks.every(b => !b.alive)){
     SFX.levelClear();
     nextLevel();
+    return;
   }
 
   // Update power-ups (fall + collect)
@@ -935,57 +1046,6 @@ function update(dt){
     // Off screen
     if(pu.y > H + 10){
       powerups.splice(i, 1);
-    }
-  }
-
-  // Update extra balls (multi-ball)
-  for(let i=balls.length-1; i>=0; i--){
-    const eb = balls[i];
-    eb.x += eb.dx * dt;
-    eb.y += eb.dy * dt;
-    // Wall bounce
-    if(eb.x - eb.r <= 0){ eb.x = eb.r; eb.dx = Math.abs(eb.dx); }
-    if(eb.x + eb.r >= W){ eb.x = W - eb.r; eb.dx = -Math.abs(eb.dx); }
-    if(eb.y - eb.r <= 0){ eb.y = eb.r; eb.dy = Math.abs(eb.dy); }
-    // Fall off bottom — extra balls just die
-    if(eb.y - eb.r > H){ balls.splice(i, 1); continue; }
-    // Paddle bounce
-    if(eb.dy > 0 && eb.y + eb.r >= PADDLE_Y && eb.y + eb.r <= PADDLE_Y + PADDLE_H + 4 &&
-       eb.x >= paddle.x - eb.r && eb.x <= paddle.x + paddleW + eb.r){
-      const hitPos = ((eb.x - paddle.x) / paddleW) * 2 - 1;
-      const clampedHit = Math.max(-0.9, Math.min(0.9, hitPos));
-      const angle = -Math.PI/2 + clampedHit * (Math.PI/3);
-      eb.dx = Math.cos(angle) * eb.speed;
-      eb.dy = Math.sin(angle) * eb.speed;
-      eb.y = PADDLE_Y - eb.r - 1;
-    }
-    // Brick collision for extra balls
-    for(let j=0; j<bricks.length; j++){
-      const b = bricks[j];
-      if(!b.alive) continue;
-      if(rectCircle(b.x, b.y, b.w, b.h, eb.x, eb.y, eb.r)){
-        b.alive = false;
-        score += b.pts;
-        SFX.brickBreak(b.row);
-        spawnParticles(b.x + b.w/2, b.y + b.h/2, b.color, 8);
-        const overlapLeft = (eb.x + eb.r) - b.x;
-        const overlapRight = (b.x + b.w) - (eb.x - eb.r);
-        const overlapTop = (eb.y + eb.r) - b.y;
-        const overlapBottom = (b.y + b.h) - (eb.y - eb.r);
-        if(Math.min(overlapLeft, overlapRight) < Math.min(overlapTop, overlapBottom)){
-          eb.dx = -eb.dx;
-        } else {
-          eb.dy = -eb.dy;
-        }
-        updateHUD();
-        break;
-      }
-    }
-    // Re-check level clear after extra ball brick hits
-    if(bricks.every(b => !b.alive)){
-      SFX.levelClear();
-      nextLevel();
-      break;
     }
   }
 
@@ -1205,7 +1265,7 @@ function drawGame(){
     ctx.shadowBlur = 0;
     ctx.font = '12px "Share Tech Mono", monospace';
     ctx.fillStyle = '#5A5A8A';
-    ctx.fillText('PRESS P TO RESUME', W/2, H/2+30);
+    ctx.fillText('P OR TAP TO RESUME', W/2, H/2+30);
   }
 
   // Ball stuck indicator
@@ -1237,7 +1297,7 @@ function roundRect(ctx, x, y, w, h, r){
 
 function gameLoop(ts){
   animId = requestAnimationFrame(gameLoop);
-  const dt = Math.min((ts - lastTime)/1000, 0.05);
+  const dt = Math.max(0, Math.min((ts - lastTime)/1000, 0.05));
   lastTime = ts;
   if(state === 'playing'){
     update(dt);
@@ -1248,6 +1308,8 @@ function gameLoop(ts){
 function startGame(){
   attractMode = false;
   attractTimer = 0;
+  prevHi = hiScore;
+  keys = {}; mobileLeft = false; mobileRight = false;
   initGame();
   state = 'playing';
   SFX.coinInsert();
@@ -1262,10 +1324,14 @@ function gameOver(){
   SFX.gameOverSfx();
   if(score > hiScore){
     hiScore = score;
-    localStorage.setItem('solBreakHi', hiScore);
+    store.set('solBreakHi', hiScore);
   }
   updateHUD();
-  showGameOver();
+  if(score > 0 && score > prevHi){
+    showInitials();
+  } else {
+    showGameOver();
+  }
 }
 
 function showGameOver(){
@@ -1275,10 +1341,10 @@ function showGameOver(){
   result.style.display = 'flex';
   document.getElementById('overlay-score-val').textContent = score.toLocaleString();
   const hiEl = document.getElementById('overlay-hi-val');
-  hiEl.innerHTML = 'HI-SCORE <span>'+hiScore.toLocaleString()+'</span>';
-  if(score >= hiScore && score > 0){
-    hiEl.innerHTML = 'NEW HI-SCORE! <span>'+hiScore.toLocaleString()+'</span>';
-  }
+  // "NEW" only when this run actually beat the record it started with
+  hiEl.innerHTML = (score > 0 && score > prevHi)
+    ? 'NEW HI-SCORE! <span>'+hiScore.toLocaleString()+'</span>'
+    : 'HI-SCORE <span>'+hiScore.toLocaleString()+'</span>';
   document.getElementById('startBtn').textContent = 'PLAY AGAIN';
   document.getElementById('credit-label').textContent = 'CREDIT 0';
   // Start attract idle timer
@@ -1286,8 +1352,102 @@ function showGameOver(){
   idleTimer = 0;
 }
 
+// ── Hi-score initials + leaderboard ──────────────────────────────
+const ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 ';
+let initialsSlots = [0, 0, 0];
+let initialsPos = 0;
+
+function showInitials(){
+  state = 'initials';
+  initialsSlots = [0, 0, 0];
+  initialsPos = 0;
+  document.getElementById('initials-score-display').textContent = score.toLocaleString();
+  renderInitials();
+  document.getElementById('initials-overlay').classList.add('active');
+}
+
+function renderInitials(){
+  const container = document.getElementById('initials-chars');
+  container.innerHTML = '';
+  for(let i=0; i<3; i++){
+    const slot = document.createElement('div');
+    slot.className = 'initial-slot' + (i===initialsPos ? ' active' : '');
+    slot.textContent = ALPHABET[initialsSlots[i]];
+    container.appendChild(slot);
+  }
+}
+
+function initialsUp(){
+  initialsSlots[initialsPos] = (initialsSlots[initialsPos] + 1) % ALPHABET.length;
+  SFX.wallBounce(); renderInitials();
+}
+function initialsDown(){
+  initialsSlots[initialsPos] = (initialsSlots[initialsPos] - 1 + ALPHABET.length) % ALPHABET.length;
+  SFX.wallBounce(); renderInitials();
+}
+function initialsNext(){
+  if(initialsPos < 2) initialsPos++;
+  SFX.wallBounce(); renderInitials();
+}
+function initialsPrev(){
+  if(initialsPos > 0) initialsPos--;
+  SFX.wallBounce(); renderInitials();
+}
+
+function loadBoard(){
+  try {
+    const b = JSON.parse(store.get('solBreakBoard') || '[]');
+    return Array.isArray(b) ? b : [];
+  } catch(e){ return []; }
+}
+
+function confirmInitials(){
+  const name = initialsSlots.map(i=>ALPHABET[i]).join('').trim() || 'AAA';
+  const board = loadBoard();
+  board.push({ name, score, level });
+  board.sort((a,b) => b.score - a.score);
+  if(board.length > 10) board.length = 10;
+  store.set('solBreakBoard', JSON.stringify(board));
+  SFX.powerupCollect();
+  document.getElementById('initials-overlay').classList.remove('active');
+  renderBoard();
+  state = 'gameover';
+  showGameOver();
+}
+
+function renderBoard(){
+  const el = document.getElementById('board-list');
+  const board = loadBoard();
+  if(!board.length){ el.style.display = 'none'; return; }
+  el.style.display = 'block';
+  el.innerHTML = '<div class="board-title">TOP PILOTS</div>' +
+    board.slice(0,5).map((r,i) =>
+      `<div class="board-row"><span>${i+1}. ${r.name}</span><span>${(r.score||0).toLocaleString()} &middot; L${r.level||1}</span></div>`
+    ).join('');
+}
+
+// Touch/click controls for initials — no keyboard needed on phones
+[['init-up', initialsUp], ['init-down', initialsDown],
+ ['init-left', initialsPrev], ['init-right', initialsNext],
+ ['init-ok', ()=>confirmInitials()]].forEach(([id, fn])=>{
+  document.getElementById(id).addEventListener('click', ()=>{ if(state === 'initials') fn(); });
+});
+
 // ── Attract mode ─────────────────────────────────────────────────
 let idleTimer = 0;
+
+function exitAttract(){
+  attractMode = false;
+  state = 'idle';
+  paused = false;
+  score = 0; // scrub demo points so nothing lies on the HUD
+  document.getElementById('overlay').classList.remove('hidden');
+  document.getElementById('overlay-result').style.display = 'none';
+  document.getElementById('startBtn').textContent = 'INSERT COIN';
+  document.getElementById('credit-label').textContent = 'CREDIT 0';
+  idleTimer = 0;
+  updateHUD();
+}
 function checkIdle(dt){
   if(state !== 'idle' && state !== 'gameover') return;
   idleTimer += dt;
@@ -1316,21 +1476,35 @@ setInterval(()=>{
 
 // ── Input ────────────────────────────────────────────────────────
 document.addEventListener('keydown', e => {
-  keys[e.code] = true;
   idleTimer = 0;
 
+  if(state === 'initials'){
+    e.preventDefault();
+    if(e.code === 'ArrowUp') initialsUp();
+    else if(e.code === 'ArrowDown') initialsDown();
+    else if(e.code === 'ArrowRight') initialsNext();
+    else if(e.code === 'ArrowLeft') initialsPrev();
+    else if(e.code === 'Enter') confirmInitials();
+    return;
+  }
+
+  keys[e.code] = true;
+
   if(attractMode && state === 'playing'){
-    // Any key stops attract, starts real game
-    attractMode = false;
-    startGame();
+    // Space/Enter = insert coin; anything else just dismisses the demo
+    if(e.code === 'Space' || e.code === 'Enter'){
+      e.preventDefault();
+      startGame();
+    } else {
+      exitAttract();
+    }
     return;
   }
 
   if(e.code === 'Space'){
     e.preventDefault();
-    if(state === 'playing' && ballStuck){
-      launchBall();
-    }
+    if(state === 'playing' && ballStuck) launchBall();
+    else if(state === 'idle' || state === 'gameover') startGame();
   }
   if(e.code === 'KeyP' && state === 'playing' && !attractMode){
     paused = !paused;
@@ -1339,6 +1513,23 @@ document.addEventListener('keydown', e => {
 
 document.addEventListener('keyup', e => {
   keys[e.code] = false;
+});
+
+// Never leave inputs stuck when focus is lost mid-hold; auto-pause a live game
+function releaseAllInputs(){
+  keys = {}; mobileLeft = false; mobileRight = false;
+}
+window.addEventListener('blur', releaseAllInputs);
+document.addEventListener('visibilitychange', () => {
+  releaseAllInputs();
+  if(document.hidden && state === 'playing' && !attractMode && !ballStuck) paused = true;
+});
+
+// Tap the field: exits the attract demo, or resumes from pause (phones have no P key)
+canvas.addEventListener('pointerdown', () => {
+  idleTimer = 0;
+  if(attractMode && state === 'playing'){ exitAttract(); return; }
+  if(paused && state === 'playing') paused = false;
 });
 
 // Start button
@@ -1369,27 +1560,20 @@ setupMobileBtn(mobRight, v => mobileRight = v);
 mobLaunch.addEventListener('touchstart', e => {
   e.preventDefault();
   idleTimer = 0;
-  if(attractMode && state === 'playing'){
-    attractMode = false;
-    startGame();
-    return;
-  }
-  if(state !== 'playing') return;
-  if(ballStuck) launchBall();
+  if(attractMode && state === 'playing'){ exitAttract(); return; }
+  if(state === 'playing' && ballStuck){ launchBall(); return; }
+  if(paused && state === 'playing') paused = false;
 });
 mobLaunch.addEventListener('click', e => {
   idleTimer = 0;
-  if(attractMode && state === 'playing'){
-    attractMode = false;
-    startGame();
-    return;
-  }
-  if(state !== 'playing') return;
-  if(ballStuck) launchBall();
+  if(attractMode && state === 'playing'){ exitAttract(); return; }
+  if(state === 'playing' && ballStuck){ launchBall(); return; }
+  if(paused && state === 'playing') paused = false;
 });
 
 // ── Init ─────────────────────────────────────────────────────────
 updateHUD();
+renderBoard();
 
 // Start the render loop even in idle for attract mode to work
 lastTime = performance.now();
