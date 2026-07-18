@@ -755,12 +755,49 @@ const SFX = (function(){
     osc.start(c.currentTime); osc.stop(c.currentTime + 0.12);
   }
 
+  // Looping saucer warble — small saucer sings higher and faster
+  function saucerSiren(size){
+    if(!enabled) return { stop(){} };
+    const c = ensureCtx();
+    const osc = c.createOscillator();
+    const g = c.createGain();
+    const lfo = c.createOscillator();
+    const lg = c.createGain();
+    osc.type = 'square';
+    osc.frequency.setValueAtTime(size === 'small' ? 520 : 260, c.currentTime);
+    lfo.type = 'square';
+    lfo.frequency.setValueAtTime(size === 'small' ? 7 : 4, c.currentTime);
+    lg.gain.setValueAtTime(size === 'small' ? 60 : 40, c.currentTime);
+    lfo.connect(lg); lg.connect(osc.frequency);
+    g.gain.setValueAtTime(0.05, c.currentTime);
+    osc.connect(g); g.connect(c.destination);
+    lfo.start(c.currentTime); osc.start(c.currentTime);
+    return { stop(){ try {
+      const t = c.currentTime;
+      g.gain.exponentialRampToValueAtTime(0.001, t+0.05); osc.stop(t+0.06); lfo.stop(t+0.06);
+    } catch(e){} } };
+  }
+
+  function saucerShoot(){
+    if(!enabled) return;
+    const c = ensureCtx();
+    const osc = c.createOscillator();
+    const g = c.createGain();
+    osc.type = 'sawtooth';
+    osc.frequency.setValueAtTime(500, c.currentTime);
+    osc.frequency.exponentialRampToValueAtTime(150, c.currentTime + 0.09);
+    g.gain.setValueAtTime(0.09, c.currentTime);
+    g.gain.exponentialRampToValueAtTime(0.001, c.currentTime + 0.09);
+    osc.connect(g); g.connect(c.destination);
+    osc.start(c.currentTime); osc.stop(c.currentTime + 0.09);
+  }
+
   function toggle(){
     enabled = !enabled;
     document.getElementById('sound-toggle').textContent = 'SFX: '+(enabled?'ON':'OFF');
   }
 
-  return { shoot, thrust, asteroidBreak, playerDeath, hyperspace, waveClear, gameOverSfx, coinInsert, tick, confirm, beat, toggle, isEnabled:()=>enabled };
+  return { shoot, thrust, asteroidBreak, playerDeath, hyperspace, waveClear, gameOverSfx, coinInsert, tick, confirm, beat, saucerSiren, saucerShoot, toggle, isEnabled:()=>enabled };
 })();
 
 // ── Demo asteroid drawing for title screen ───────────────────────
@@ -853,6 +890,13 @@ const SFX = (function(){
 
   // Debris (explosion fragments)
   let debris = [];
+
+  // Saucers — large drifts and sprays, small hunts with aimed shots
+  let saucer = null;
+  let saucerBullets = [];
+  let saucerTimer = 0;
+  let saucerSound = null;
+  const SAUCER_PTS = { large:200, small:1000 };
 
   // Keys
   const keys = {};
@@ -1188,6 +1232,67 @@ const SFX = (function(){
         }
       }
     }
+
+    // Player bullets vs saucer
+    if(saucer){
+      for(let bi=bullets.length-1; bi>=0; bi--){
+        if(dist(bullets[bi], saucer) < saucer.r){
+          addScore(SAUCER_PTS[saucer.size]);
+          SFX.asteroidBreak();
+          removeSaucer(true);
+          bullets.splice(bi,1);
+          break;
+        }
+      }
+    }
+
+    // Saucer vs asteroids — rocks don't care who you are
+    if(saucer){
+      for(let ai=asteroids.length-1; ai>=0; ai--){
+        const a = asteroids[ai];
+        if(dist(saucer, a) < a.r + saucer.r){
+          SFX.asteroidBreak();
+          spawnDebris(a.x, a.y, a.color, 6);
+          splitAsteroid(a);
+          asteroids.splice(ai,1);
+          removeSaucer(true);
+          break;
+        }
+      }
+    }
+
+    // Saucer bullets vs asteroids — saucer fire carves rocks, no points for you
+    for(let i=saucerBullets.length-1; i>=0; i--){
+      const b = saucerBullets[i];
+      let hit = false;
+      for(let ai=asteroids.length-1; ai>=0; ai--){
+        const a = asteroids[ai];
+        if(dist(b, a) < a.r){
+          SFX.asteroidBreak();
+          spawnDebris(a.x, a.y, a.color, 5);
+          splitAsteroid(a);
+          asteroids.splice(ai,1);
+          hit = true;
+          break;
+        }
+      }
+      if(hit) saucerBullets.splice(i,1);
+    }
+
+    // Saucer bullets vs player, then ship-vs-saucer ram
+    if(ship && ship.invincible <= 0){
+      for(let i=saucerBullets.length-1; i>=0; i--){
+        if(dist(saucerBullets[i], ship) < SHIP_SIZE*0.7){
+          saucerBullets.splice(i,1);
+          killShip();
+          break;
+        }
+      }
+      if(ship && saucer && dist(ship, saucer) < saucer.r + SHIP_SIZE*0.5){
+        removeSaucer(true);
+        killShip();
+      }
+    }
   }
 
   function killShip(){
@@ -1205,6 +1310,95 @@ const SFX = (function(){
       gameState = 'dying';
       respawnTimer = 120;
     }
+  }
+
+  // ── Saucers ────────────────────────────────────────────────────
+  function spawnSaucer(){
+    // Small-saucer odds grow with score — lurking for points gets punished
+    const smallChance = Math.min(0.85, 0.15 + score/20000 + (wave >= 4 ? 0.2 : 0));
+    const size = Math.random() < smallChance ? 'small' : 'large';
+    const dir = Math.random() < 0.5 ? 1 : -1;
+    saucer = {
+      size, dir,
+      x: dir > 0 ? -20 : W + 20,
+      y: rnd(60, H - 60),
+      vx: dir * (size === 'small' ? 2.2 : 1.4),
+      vy: 0,
+      r: size === 'small' ? 10 : 16,
+      zigTimer: rnd(40, 90),
+      fireTimer: size === 'small' ? 70 : 100
+    };
+    saucerSound = SFX.saucerSiren(size);
+  }
+
+  function removeSaucer(killed){
+    if(saucerSound){ saucerSound.stop(); saucerSound = null; }
+    if(killed && saucer) spawnDebris(saucer.x, saucer.y, saucer.size==='small' ? '#FF6FD8' : '#FFD700', 12);
+    saucer = null;
+    saucerTimer = rnd(500, 900); // 60Hz-equivalent frames until the next visit
+  }
+
+  function fireSaucerBullet(){
+    let angle;
+    if(saucer.size === 'small' && ship){
+      // Aimed, with error that shrinks as score climbs (classic anti-lurking)
+      const err = Math.max(0.06, 0.5 - score/40000);
+      angle = Math.atan2(ship.y - saucer.y, ship.x - saucer.x) + rnd(-err, err);
+    } else {
+      angle = Math.random() * Math.PI * 2;
+    }
+    saucerBullets.push({
+      x: saucer.x, y: saucer.y,
+      vx: Math.cos(angle) * 4.5,
+      vy: Math.sin(angle) * 4.5,
+      life: 70
+    });
+    SFX.saucerShoot();
+  }
+
+  function updateSaucer(F){
+    if(!saucer) return;
+    saucer.x += saucer.vx * F;
+    saucer.y += saucer.vy * F;
+    saucer.zigTimer -= F;
+    if(saucer.zigTimer <= 0){
+      saucer.zigTimer = rnd(40, 90);
+      saucer.vy = [-1.2, 0, 1.2][Math.floor(Math.random()*3)];
+    }
+    if(saucer.y < 40){ saucer.y = 40; saucer.vy = Math.abs(saucer.vy); }
+    if(saucer.y > H-40){ saucer.y = H-40; saucer.vy = -Math.abs(saucer.vy); }
+    saucer.fireTimer -= F;
+    if(saucer.fireTimer <= 0){
+      saucer.fireTimer = saucer.size === 'small' ? 60 : 90;
+      fireSaucerBullet();
+    }
+    // crossed the screen — leaves without wrapping
+    if((saucer.dir > 0 && saucer.x > W+24) || (saucer.dir < 0 && saucer.x < -24)){
+      removeSaucer(false);
+    }
+  }
+
+  function drawSaucer(s){
+    ctx.save();
+    ctx.translate(s.x, s.y);
+    const r = s.r;
+    const col = s.size === 'small' ? '#FF6FD8' : '#FFD700';
+    ctx.strokeStyle = col;
+    ctx.lineWidth = 1.5;
+    ctx.shadowColor = col;
+    ctx.shadowBlur = 10;
+    ctx.beginPath();
+    ctx.moveTo(-r, 0);
+    ctx.lineTo(-r*0.45, -r*0.35);
+    ctx.lineTo(r*0.45, -r*0.35);
+    ctx.lineTo(r, 0);
+    ctx.lineTo(r*0.45, r*0.4);
+    ctx.lineTo(-r*0.45, r*0.4);
+    ctx.closePath();
+    ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(-r, 0); ctx.lineTo(r, 0); ctx.stroke();
+    ctx.beginPath(); ctx.arc(0, -r*0.35, r*0.35, Math.PI, 0); ctx.stroke();
+    ctx.restore();
   }
 
   // ── Hyperspace ─────────────────────────────────────────────────
@@ -1468,6 +1662,9 @@ const SFX = (function(){
     prevHiScore = hiScore;
     waveClearPending = false;
     waveClearTimer = 0;
+    if(saucer) removeSaucer(false);
+    saucerBullets = [];
+    saucerTimer = rnd(600, 900);
     // Fresh run — nothing held over from the last one
     releaseAllInputs();
     shootCooldown = 0;
@@ -1613,6 +1810,13 @@ const SFX = (function(){
       if(bullets[i].life <= 0) bullets.splice(i,1);
     }
     asteroids.forEach(a=>updateAsteroid(a, F));
+    updateSaucer(F);
+    for(let i=saucerBullets.length-1; i>=0; i--){
+      const b = saucerBullets[i];
+      b.x += b.vx * F; b.y += b.vy * F; b.life -= F;
+      wrap(b);
+      if(b.life <= 0) saucerBullets.splice(i,1);
+    }
     for(let i=debris.length-1; i>=0; i--){
       updateDebris(debris[i], F);
       if(debris[i].life <= 0) debris.splice(i,1);
@@ -1644,6 +1848,12 @@ const SFX = (function(){
 
       updateShip(ship, F);
       updateBulletsAndRocks(F);
+
+      // Saucer visits start at wave 2
+      if(!saucer && !waveClearPending && wave >= 2){
+        saucerTimer -= F;
+        if(saucerTimer <= 0) spawnSaucer();
+      }
 
       // Wave clear — breather + flash, then next wave
       if(waveClearPending){
@@ -1688,6 +1898,8 @@ const SFX = (function(){
 
       gameOverTimer -= F;
       if(gameOverTimer <= 0){
+        if(saucer) removeSaucer(false); // silence the siren before the overlay
+        saucerBullets = [];
         if(score > 0 && score > prevHiScore){
           showInitials();
         } else {
@@ -1732,6 +1944,19 @@ const SFX = (function(){
 
     // Draw debris
     debris.forEach(d=>drawDebris(d));
+
+    // Draw saucer + its fire
+    if(saucer) drawSaucer(saucer);
+    saucerBullets.forEach(b=>{
+      ctx.save();
+      ctx.fillStyle = '#FF4466';
+      ctx.shadowColor = '#FF4466';
+      ctx.shadowBlur = 10;
+      ctx.beginPath();
+      ctx.arc(b.x, b.y, 2.5, 0, Math.PI*2);
+      ctx.fill();
+      ctx.restore();
+    });
 
     // Draw ship
     if(ship) drawShip(ship);
