@@ -346,6 +346,15 @@ function playClick() {
   } catch(e) {}
 }
 
+// --- Analytics (GoatCounter events; no-op if blocked or not loaded) ---
+function track(name) {
+  try {
+    if (window.goatcounter && window.goatcounter.count) {
+      window.goatcounter.count({ path: name, title: name, event: true });
+    }
+  } catch(e) {}
+}
+
 // --- Game State ---
 let gs = {
   phase: 'title',
@@ -890,6 +899,7 @@ async function startGame() {
       playClick();
       if (audioCtx.state === 'suspended') audioCtx.resume();
       gs = cp;
+      track('rugged-continue');
       content.innerHTML = '';
       showHUD();
       setTicker(gs.tickerMode || 'general');
@@ -906,6 +916,7 @@ async function startGame() {
     if (audioCtx.state === 'suspended') audioCtx.resume();
     startBtn.disabled = true;
     clearSaves();
+    track('rugged-start');
     runPrologue();
   };
   titleDiv.appendChild(startBtn);
@@ -1041,6 +1052,7 @@ async function runRugMoment() {
 async function runHour0() {
   gs.phase = 'hour0';
   saveCheckpoint();
+  track('rugged-ch1');
   content.innerHTML = '';
   setTicker('chaos');
 
@@ -1390,6 +1402,7 @@ async function runWeek1() {
 async function runWeek2() {
   gs.phase = 'week2';
   saveCheckpoint();
+  track('rugged-ch2');
 
   if (gs.stats.fudActive) {
     applyStats({ hope: -5 });
@@ -1633,6 +1646,7 @@ async function runWeek2() {
 async function runWeek5() {
   gs.phase = 'week5';
   saveCheckpoint();
+  track('rugged-ch3');
 
   if (gs.stats.fudActive) {
     applyStats({ hope: -3 });
@@ -1924,6 +1938,7 @@ async function runWeek5() {
 async function runLegacy() {
   gs.phase = 'legacy';
   saveCheckpoint();
+  track('rugged-ch4');
 
   await showNarrative("CHAPTER 4: LEGACY", 15);
   await delay(400);
@@ -2147,6 +2162,7 @@ async function checkSpecialEndings() {
 
 function showEndingScreen(ending) {
   clearSaves();
+  track('rugged-ending-' + ending);
   const endings = {
     phoenix: {
       title: 'PHOENIX SUCCESS',
@@ -2227,7 +2243,8 @@ function showEndingScreen(ending) {
   shareBtn.textContent = 'SHARE ON X';
   shareBtn.onclick = () => {
     playClick();
-    const text = `I just played RUGGED! — a Web3 de-rug strategy sim\n\n🎮 ${gs.project}\n📊 ${e.title}\n💀 Hope: ${Math.max(0,Math.min(100,gs.stats.hope))}% | Burnout: ${Math.max(0,Math.min(100,gs.stats.burnout))}%\n📖 Narrative: ${Math.max(0,Math.min(100,gs.stats.narrative))}\n\nCan you do better?\n\nsol-cade.xyz/rugged.html`;
+    track('rugged-share');
+    const text =`I just played RUGGED! — a Web3 de-rug strategy sim\n\n🎮 ${gs.project}\n📊 ${e.title}\n💀 Hope: ${Math.max(0,Math.min(100,gs.stats.hope))}% | Burnout: ${Math.max(0,Math.min(100,gs.stats.burnout))}%\n📖 Narrative: ${Math.max(0,Math.min(100,gs.stats.narrative))}\n\nCan you do better?\n\nsol-cade.xyz/rugged.html`;
     window.open('https://x.com/intent/tweet?text=' + encodeURIComponent(text), '_blank');
   };
   entry.appendChild(shareBtn);
@@ -2257,5 +2274,7 @@ const chapterFns = {
 };
 startGame();
 </script>
+<script data-goatcounter="https://sol-cade.goatcounter.com/count"
+        async src="//gc.zgo.at/count.js"></script>
 </body>
 </html>
