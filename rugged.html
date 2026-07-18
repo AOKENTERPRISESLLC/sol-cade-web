@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>RUGGED! — A Web3 De-Rug Strategy Simulator</title>
 <style>
 *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
@@ -367,6 +367,7 @@ let gs = {
     mysteryBonus: false,
     socialPower: 0,
     feeRedirectPending: false,
+    feeRedirectApproved: false,
     fudActive: false,
     whaleCoLead: false,
     ironyFlag: false,
@@ -390,6 +391,24 @@ function loadGame() {
     if (d) { gs = JSON.parse(d); return true; }
   } catch(e) {}
   return false;
+}
+// Checkpoint = snapshot at chapter start. Resuming replays the current
+// chapter from its first beat, so mid-chapter stat changes never double-apply.
+function saveCheckpoint() {
+  try { localStorage.setItem('rugged_checkpoint', JSON.stringify(gs)); } catch(e) {}
+}
+function loadCheckpoint() {
+  try {
+    const d = localStorage.getItem('rugged_checkpoint');
+    if (d) return JSON.parse(d);
+  } catch(e) {}
+  return null;
+}
+function clearSaves() {
+  try {
+    localStorage.removeItem('rugged_save');
+    localStorage.removeItem('rugged_checkpoint');
+  } catch(e) {}
 }
 
 // --- Ticker ---
@@ -467,20 +486,30 @@ function hideHUD() {
 }
 
 // --- Typewriter ---
+let skipTyping = false;
+content.addEventListener('pointerdown', () => { skipTyping = true; });
+
 function typewrite(el, text, speed = 30) {
   return new Promise(resolve => {
     let i = 0;
+    skipTyping = false;
     const cursor = document.createElement('span');
     cursor.className = 'cursor';
     el.textContent = '';
     el.appendChild(cursor);
     function tick() {
+      if (skipTyping && i < text.length) {
+        cursor.before(text.slice(i));
+        i = text.length;
+      }
       if (i < text.length) {
         cursor.before(text[i]);
         i++;
+        if (i % 40 === 0) content.scrollTop = content.scrollHeight;
         setTimeout(tick, speed);
       } else {
         cursor.remove();
+        content.scrollTop = content.scrollHeight;
         resolve();
       }
     }
@@ -619,6 +648,14 @@ function showDecision(prompt, options) {
         desc.textContent = opt.desc;
         btn.appendChild(desc);
       }
+      if (opt.disabled) {
+        btn.disabled = true;
+        btn.style.opacity = '0.35';
+        btn.style.cursor = 'default';
+        btn.style.borderColor = '#444';
+        entry.appendChild(btn);
+        return;
+      }
       btn.onclick = () => {
         playClick();
         // Disable all
@@ -673,6 +710,11 @@ function chance(pct) {
   if (gs.stats.burnout >= 60) pct = Math.round(pct * 0.8);
   return Math.random() * 100 < pct;
 }
+// risk() = roll for BAD outcomes. Exhaustion makes crises MORE likely, not less.
+function risk(pct) {
+  if (gs.stats.burnout >= 60) pct = Math.round(pct * 1.2);
+  return Math.random() * 100 < pct;
+}
 function rawChance(pct) { return Math.random() * 100 < pct; }
 
 function narrativeDrift(base) {
@@ -687,7 +729,7 @@ async function triggerRandomEvent(chapter) {
   if (gs.stats.viralClipFired && chapter !== 4) return;
 
   // Fake CTO Coin — Ch2+, needs hype > 30
-  if (chapter >= 2 && gs.stats.hype > 30 && !gs.randomEvents?.fakeCoin && chance(40)) {
+  if (chapter >= 2 && gs.stats.hype > 30 && !gs.randomEvents?.fakeCoin && risk(40)) {
     gs.randomEvents = gs.randomEvents || {};
     gs.randomEvents.fakeCoin = true;
     await showNarrative("⚠ RANDOM EVENT: FAKE CTO COIN", 10);
@@ -704,13 +746,14 @@ async function triggerRandomEvent(chapter) {
     if (re === 0) {
       await showNarrative("You post the receipts. Contract comparison. Wallet traces. 'THIS IS NOT US.' The community rallies. The fake dumps 95% in an hour.", 18);
       reChanges = applyStats({ trust: 10, hype: 5, burnout: 8, narrative: 5 });
+      gs.stats.fudActive = false;
     } else if (re === 1) {
       await showNarrative("You say nothing. The fake pumps for 3 days. Some holders sell your NFTs to ape the coin. When it rugs, they blame you for not warning them.", 18);
       reChanges = applyStats({ narrative: -8, holders: -2 });
     } else {
       await showNarrative("You buy a bag of the fake through a burner wallet. It pumps. You dump at the top.", 15);
       reChanges = applyStats({ wallet: 1 });
-      if (chance(50)) {
+      if (risk(50)) {
         await delay(300);
         await showNarrative("An on-chain sleuth connects your wallets. 'CTO dumped the fake coin he said wasn't his.' The screenshots are devastating.", 18);
         reChanges = reChanges.concat(applyStats({ trust: -20, narrative: -15 }));
@@ -725,7 +768,7 @@ async function triggerRandomEvent(chapter) {
   }
 
   // Meta-Abuse Reveal — Ch3+, needs narrative > 40
-  if (chapter >= 3 && gs.stats.narrative > 40 && !gs.randomEvents?.metaAbuse && chance(35)) {
+  if (chapter >= 3 && gs.stats.narrative > 40 && !gs.randomEvents?.metaAbuse && risk(35)) {
     gs.randomEvents = gs.randomEvents || {};
     gs.randomEvents.metaAbuse = true;
     await showNarrative("⚠ RANDOM EVENT: META-ABUSE REVEAL", 10);
@@ -757,7 +800,7 @@ async function triggerRandomEvent(chapter) {
   }
 
   // Screenshot Out of Context — any chapter, needs ironyFlag or burnout > 50
-  if ((gs.stats.ironyFlag || gs.stats.burnout > 50) && !gs.randomEvents?.screenshotOOC && chance(45)) {
+  if ((gs.stats.ironyFlag || gs.stats.burnout > 50) && !gs.randomEvents?.screenshotOOC && risk(45)) {
     gs.randomEvents = gs.randomEvents || {};
     gs.randomEvents.screenshotOOC = true;
     gs.stats.viralClipFired = true;
@@ -837,16 +880,44 @@ async function startGame() {
   `;
   content.appendChild(titleDiv);
 
+  const cp = loadCheckpoint();
+  if (cp && chapterFns[cp.phase]) {
+    const contBtn = document.createElement('button');
+    contBtn.className = 'btn btn-start';
+    contBtn.textContent = 'CONTINUE';
+    contBtn.style.marginBottom = '12px';
+    contBtn.onclick = () => {
+      playClick();
+      if (audioCtx.state === 'suspended') audioCtx.resume();
+      gs = cp;
+      content.innerHTML = '';
+      showHUD();
+      setTicker(gs.tickerMode || 'general');
+      chapterFns[gs.phase]();
+    };
+    titleDiv.appendChild(contBtn);
+  }
+
   const startBtn = document.createElement('button');
   startBtn.className = 'btn btn-start';
-  startBtn.textContent = 'START';
+  startBtn.textContent = cp && chapterFns[cp.phase] ? 'NEW GAME' : 'START';
   startBtn.onclick = () => {
     playClick();
     if (audioCtx.state === 'suspended') audioCtx.resume();
     startBtn.disabled = true;
+    clearSaves();
     runPrologue();
   };
   titleDiv.appendChild(startBtn);
+
+  if (cp && chapterFns[cp.phase]) {
+    const note = document.createElement('div');
+    note.className = 'subtitle';
+    note.style.marginTop = '12px';
+    note.style.marginBottom = '0';
+    note.textContent = 'continue resumes from the start of your current chapter';
+    titleDiv.appendChild(note);
+  }
   scrollToBottom();
 }
 
@@ -969,6 +1040,7 @@ async function runRugMoment() {
 
 async function runHour0() {
   gs.phase = 'hour0';
+  saveCheckpoint();
   content.innerHTML = '';
   setTicker('chaos');
 
@@ -992,6 +1064,7 @@ async function runHour0() {
   if (h1 === 0) {
     const success = chance(50);
     gs.stats.feeRedirectPending = true;
+    gs.stats.feeRedirectApproved = success;
     if (success) {
       await showNarrative("You fire off a detailed DM to Pump.fun support with wallet proof, community links, and a plea. Two hours later: 'We'll look into it.' It's not a yes, but it's not a no.", 20);
       changes = applyStats({ hope: 5, trust: 5, narrative: 3 });
@@ -1002,7 +1075,7 @@ async function runHour0() {
   } else if (h1 === 1) {
     await showNarrative("You quote-tweet the dev's last post with receipts. The fees, the deleted accounts, the empty promises. CT loves drama. It goes semi-viral. But some quote-tweets read: 'coping hard lmao'.", 20);
     changes = applyStats({ hype: 10, hope: 5, narrative: 8 });
-    if (chance(25)) {
+    if (risk(25)) {
       await delay(300);
       await showNarrative("A few influencers dunk on you. The 'cope' narrative sticks.", 20);
       changes = changes.concat(applyStats({ hope: -5, narrative: -5 }));
@@ -1038,7 +1111,7 @@ async function runHour0() {
   if (h2 === 0) {
     await showNarrative("You drop a 7-tweet thread. The art, the community, the vision. You end with 'We're not dead. We're just getting started.' The replies are mixed — some diamond hands, some 'ser this is cope'.", 20);
     changes = applyStats({ hope: 8, hype: 10, narrative: narrativeDrift(8) });
-    if (chance(30)) {
+    if (risk(30)) {
       await delay(300);
       await showNarrative("A mid-tier influencer quote-tweets: 'average CTO copium'. Hope takes a hit.", 20);
       changes = changes.concat(applyStats({ hope: -5, narrative: -5 }));
@@ -1167,6 +1240,7 @@ async function runHour0() {
 
 async function runWeek1() {
   gs.phase = 'week1';
+  saveCheckpoint();
 
   // Apply lingering FUD if active
   if (gs.stats.fudActive) {
@@ -1218,7 +1292,7 @@ async function runWeek1() {
   await delay(400);
 
   const w2 = await showDecision("Treasury Reality", [
-    { label: "Inject your own funds", desc: "Treasury +1 SOL from personal wallet. Community doesn't know. You're now financially invested in a rugged project." },
+    { label: "Inject your own funds", desc: gs.stats.wallet < 1 ? "Requires 1 SOL. Your wallet: " + gs.stats.wallet.toFixed(2) + " SOL. You can't give what you don't have." : "Treasury +1 SOL from personal wallet. Community doesn't know. You're now financially invested in a rugged project.", disabled: gs.stats.wallet < 1 },
     { label: "Announce a community fundraise", desc: "If Hope > 50: Treasury +1.5 SOL. If Hope < 50: Treasury +0.2 SOL." },
     { label: "Grind with what you have", desc: "Burnout +10, but no risk. The slow path." }
   ]);
@@ -1270,7 +1344,7 @@ async function runWeek1() {
     await showNarrative("You quote-tweet the apology: 'We built this from your ashes. We don't need you. We never did.' The community goes absolutely feral. Diamond hands only. The post does numbers. For the first time since the rug, " + gs.project + " is trending.", 20);
     changes = applyStats({ hope: 15, trust: 15, hype: 10, narrative: narrativeDrift(12) });
     if (gs.stats.hope >= 50) setTicker('good');
-    if (chance(40)) {
+    if (risk(40)) {
       await delay(400);
       await showNarrative("Plot twist: the dev launches a rival token with the old art. 'I made the art, I own the IP.' Your DMs are a war zone. Half of CT thinks it's hilarious. Half thinks you're both scammers.", 20);
       changes = changes.concat(applyStats({ hope: -8, hype: -5, narrative: -10 }));
@@ -1315,6 +1389,7 @@ async function runWeek1() {
 
 async function runWeek2() {
   gs.phase = 'week2';
+  saveCheckpoint();
 
   if (gs.stats.fudActive) {
     applyStats({ hope: -5 });
@@ -1349,7 +1424,7 @@ async function runWeek2() {
   if (b1 === 0) {
     await showNarrative("You repost the old roadmap with checkboxes. 'We're picking up where he left off.' The OGs appreciate the continuity. But when someone asks 'wen staking?' and you don't have an answer, the cope narrative starts spreading.", 20);
     changes = applyStats({ trust: 15, narrative: 3 });
-    if (chance(50)) {
+    if (risk(50)) {
       await delay(300);
       await showNarrative("A holder posts: 'so we're just doing the same roadmap that already failed? ngmi.' The thread gains traction.", 20);
       changes = changes.concat(applyStats({ hope: -10, narrative: -5 }));
@@ -1357,7 +1432,7 @@ async function runWeek2() {
   } else if (b1 === 1) {
     await showNarrative("You post a clean graphic: 'OLD ROADMAP: BURNED.' Below it: 'New roadmap. Community decides. Vote opens in 24 hours.' The energy shifts instantly. People are suggesting ideas, debating priorities. It feels alive.\n\nBut the whales are already lobbying for their pet features.", 20);
     changes = applyStats({ hype: 20, hope: 10, control: -5, burnout: 10, narrative: narrativeDrift(12) });
-    if (chance(30)) {
+    if (risk(30)) {
       await delay(400);
       await showNarrative("Three burner accounts flood the vote with identical proposals. Someone's botting the governance. The 'community decides' narrative takes a hit when the community can be faked.", 20);
       changes = changes.concat(applyStats({ trust: -8, hope: -5, narrative: -8 }));
@@ -1365,7 +1440,7 @@ async function runWeek2() {
   } else if (b1 === 2) {
     await showNarrative("You quietly update the roadmap — same bones, new skin. 'Evolved utility' you call it. Some holders nod along. Others see through it. 'This is just the old roadmap with extra steps.' But at least you have a plan on paper.", 20);
     changes = applyStats({ trust: 8, hope: 8, narrative: 2 });
-    if (chance(30)) {
+    if (risk(30)) {
       await delay(300);
       await showNarrative("FUD account posts: 'no real plan, just vibes. same energy as pre-rug.' It stings because it's half true.", 20);
       changes = changes.concat(applyStats({ hope: -5, narrative: -5 }));
@@ -1405,7 +1480,7 @@ async function runWeek2() {
   } else if (b2 === 1) {
     await showNarrative("You find a holder who's actually an artist. Their portfolio is legit. You offer rev-share on future creator fees plus allocation in any new mint. They're in.\n\nNew PFP variants start dropping in the Discord. The community goes nuts.", 20);
     changes = applyStats({ hope: 10, trust: 5, narrative: 5 });
-    if (chance(25)) {
+    if (risk(25)) {
       await delay(300);
       await showNarrative("Two weeks later, the artist ghosts. New job. Family stuff. The art pipeline dies overnight. You're back to square one with half-finished assets.", 20);
       changes = changes.concat(applyStats({ control: -5, hope: -8, narrative: -8 }));
@@ -1444,7 +1519,7 @@ async function runWeek2() {
   await delay(400);
 
   const b3 = await showDecision("Treasury Stretch or Ape In?", [
-    { label: "Inject your own wallet — again", desc: "Treasury +1.5 SOL. Trust +15. Your Wallet takes the hit. Burnout +20." },
+    { label: "Inject your own wallet — again", desc: gs.stats.wallet < 1.5 ? "Requires 1.5 SOL. Your wallet: " + gs.stats.wallet.toFixed(2) + " SOL. There's nothing left to inject." : "Treasury +1.5 SOL. Trust +15. Your Wallet takes the hit. Burnout +20.", disabled: gs.stats.wallet < 1.5 },
     { label: "Community fundraise (transparent multisig)", desc: "If Hope > 55: +2 SOL. If Hope < 55: +0.3 SOL and looks desperate." },
     { label: "Wait for fee redirect to kick in", desc: "Safe but slow. Hope -5 until verified. If fees were approved in H1: +0.5 SOL/week starts." },
     { label: "Cut losses and pivot to pure meme raids", desc: "Zero cost. No deliverables. Slow bleed begins." }
@@ -1463,7 +1538,7 @@ async function runWeek2() {
       changes = applyStats({ treasury: 0.3, hope: -8, narrative: -8 });
     }
   } else if (b3 === 2) {
-    if (gs.stats.feeRedirectPending) {
+    if (gs.stats.feeRedirectApproved) {
       await showNarrative("The Pump.fun verification finally comes through. Creator fees start flowing to the project wallet. It's not a lot — 0.5 SOL this week — but it's recurring revenue. For the first time, the project is self-sustaining. Barely.", 20);
       changes = applyStats({ treasury: 0.5, hope: 10, trust: 10, narrative: 8 });
       gs.stats.feesVerified = true;
@@ -1532,7 +1607,7 @@ async function runWeek2() {
   } else if (ext1 === 2) {
     await showNarrative("You sell one. Just one. At floor. Quick and clean.", 15);
     extChanges = applyStats({ wallet: 0.8, narrative: -5 });
-    if (chance(60)) {
+    if (risk(60)) {
       await delay(400);
       await showNarrative("A holder with too much time screenshots your wallet activity. 'Why is the CTO selling?' The thread has 200 likes before you see it.", 20);
       extChanges = extChanges.concat(applyStats({ narrative: -12, trust: -8 }));
@@ -1557,6 +1632,7 @@ async function runWeek2() {
 
 async function runWeek5() {
   gs.phase = 'week5';
+  saveCheckpoint();
 
   if (gs.stats.fudActive) {
     applyStats({ hope: -3 });
@@ -1591,7 +1667,7 @@ async function runWeek5() {
   if (m1 === 0) {
     await showNarrative("The KOL drops a thread. 'Just found the most undervalued CTO on Solana.' The chart goes vertical. New holders flood in. Floor 3x in 48 hours.", 20);
     changes = applyStats({ hype: 30, holders: 15, hope: 10, narrative: narrativeDrift(15) });
-    if (chance(45)) {
+    if (risk(45)) {
       await delay(500);
       await showNarrative("72 hours later: the KOL's followers dump. All of them. The chart gives back 60% of the pump. The OGs are furious: 'you sold us out for a paid shill.' The trust damage is worse than the price damage.", 20);
       changes = changes.concat(applyStats({ hope: -15, trust: -20, holders: -8, narrative: -15 }));
@@ -1603,7 +1679,7 @@ async function runWeek5() {
     await showNarrative("'No upfront payment. You shill, we split creator fees 70/30.' The KOL agrees — they smell upside. The thread drops. Floor moves. But now there's a third party with financial stake in your project's success. They have opinions.", 20);
     changes = applyStats({ hype: 15, holders: 8, narrative: 8 });
     gs.stats.kolPartner = true;
-    if (chance(30)) {
+    if (risk(30)) {
       await delay(300);
       await showNarrative("The KOL starts DMing: 'you should do a new mint. More supply = more fees for us.' They're not wrong. But 'us' hits different.", 20);
       changes = changes.concat(applyStats({ control: -5, narrative: -3 }));
@@ -1639,7 +1715,7 @@ async function runWeek5() {
   if (m2 === 0) {
     await showNarrative("You post: 'If you survived the rug and you're selling now, you were never going to make it.' The replies are split. Loyalists drop diamond emojis. But two big wallets list within the hour.\n\nThe floor dips 15%. The paper hands meme cuts both ways.", 20);
     changes = applyStats({ hope: 15, narrative: narrativeDrift(10) });
-    if (chance(50)) {
+    if (risk(50)) {
       changes = changes.concat(applyStats({ holders: -8, hope: -8, narrative: -8 }));
       await delay(300);
       await showNarrative("The whale from Week 1 just listed. Diamond hands only... unless you're a whale.", 20);
@@ -1647,6 +1723,7 @@ async function runWeek5() {
   } else if (m2 === 1) {
     await showNarrative("You lock the LP until 2027. Burn the keys. Post the transaction hash. 'No one can pull this rug. Not even me.'\n\nThe community loses it. The lock is proof — irrevocable, on-chain, undeniable. For the first time, 'trust' isn't just a word. It's a smart contract.", 20);
     changes = applyStats({ trust: 20, hope: 10, treasury: -0.3, narrative: 15 });
+    gs.stats.fudActive = false;
   } else if (m2 === 2) {
     await showNarrative("'Free market. We survived a rug — we can survive profit-taking.' The dip hits. 25% off the top. Discord goes quiet for a day. Then the dip buyers show up. New blood. The floor stabilizes lower but healthier.", 20);
     changes = applyStats({ hope: -10, holders: 3, narrative: -5 });
@@ -1686,7 +1763,7 @@ async function runWeek5() {
   if (m3 === 0) {
     await showNarrative("You hand over the keys. Shared multisig. Equal access. It feels like the right thing.\n\nFor about two weeks. Then the co-lead starts vetoing your decisions. 'I don't think we should spend treasury on that.' Every move becomes a negotiation.", 20);
     changes = applyStats({ control: -15, trust: 10, narrative: 5 });
-    if (chance(35)) {
+    if (risk(35)) {
       await delay(400);
       await showNarrative("You wake up to a notification: treasury transfer. 3 SOL moved to an unknown wallet. Your co-lead's DMs: 'needed it for a listing opportunity, will explain later.'\n\nThey don't explain later.", 20);
       changes = changes.concat(applyStats({ treasury: -3, hope: -20, trust: -15, narrative: -20 }));
@@ -1751,7 +1828,7 @@ async function runWeek5() {
   } else {
     await showNarrative("You launch a token. $" + gs.project.split(' ')[1].toUpperCase() + " goes live on Raydium. The chart does what charts do — violent green, violent red, violent green again.\n\nThe NFT holders are confused. The token traders don't care about the NFTs. You've accidentally created two communities that don't understand each other.", 20);
     changes = applyStats({ hype: 25, hope: -5, holders: 10, treasury: 3, narrative: narrativeDrift(12) });
-    if (chance(30)) {
+    if (risk(30)) {
       await delay(300);
       await showNarrative("A legal-sounding DM arrives: 'Your token may constitute an unregistered security.' You don't know if it's real. You don't sleep that night.", 20);
       changes = changes.concat(applyStats({ burnout: 15, narrative: -5 }));
@@ -1764,7 +1841,14 @@ async function runWeek5() {
   dimPrevious();
   await delay(800);
 
-  // Check for early endings
+  // Check for early endings — most specific first: betrayal beats generic collapse
+  if (gs.stats.betrayed) {
+    await showNarrative("The backstab is public now. CT knows. The narrative writes itself: 'CTO lead got rugged by his own co-lead.' The irony is so thick you could mint it.", 22);
+    await delay(800);
+    showEndingScreen('hostile_takeover');
+    return;
+  }
+
   if (gs.stats.hope <= 10) {
     await showNarrative("The floor hits zero. The last holder delists. " + gs.project + " is officially dead.\n\nYou open the Discord one last time. The most recent message is from three days ago: 'gm?'\n\nNobody replied.", 25);
     await delay(800);
@@ -1776,13 +1860,6 @@ async function runWeek5() {
     await showNarrative("You can't do this anymore. The DMs, the demands, the drama. You open your wallet, stare at the floor price, and close the app.\n\nYou don't open it again.", 25);
     await delay(800);
     showEndingScreen('burnout_ghost');
-    return;
-  }
-
-  if (gs.stats.betrayed) {
-    await showNarrative("The backstab is public now. CT knows. The narrative writes itself: 'CTO lead got rugged by his own co-lead.' The irony is so thick you could mint it.", 22);
-    await delay(800);
-    showEndingScreen('hostile_takeover');
     return;
   }
 
@@ -1803,7 +1880,7 @@ async function runWeek5() {
   const ext2 = await showDecision("The Bag Question", [
     { label: "Post wallet transparency — full receipts", desc: "Trust +15. Narrative +12. 'This is what real leadership looks like.' But your wallet stays empty." },
     { label: "Sell silently — cover 3 months of bills", desc: "Wallet +3 SOL. 45% chance CT catches you." },
-    { label: "LARP harder — buy MORE from the open market", desc: "Wallet -1 SOL. Narrative +20. Trust +10. Degens worship conviction." },
+    { label: "LARP harder — buy MORE from the open market", desc: gs.stats.wallet < 1 ? "Requires 1 SOL. Your wallet: " + gs.stats.wallet.toFixed(2) + " SOL. Conviction isn't free." : "Wallet -1 SOL. Narrative +20. Trust +10. Degens worship conviction.", disabled: gs.stats.wallet < 1 },
     { label: "Airdrop your bags to top holders", desc: "Wallet bags gone. Hope +20. Trust +15. Narrative +25. Legendary move... or legendary cope." }
   ]);
 
@@ -1812,10 +1889,11 @@ async function runWeek5() {
   if (ext2 === 0) {
     await showNarrative("You post a full wallet breakdown. Every transaction. Every sell. Every buy. 'Here's where every SOL went.'\n\nThe response is immediate. 'This guy is different.' Trust shoots up. The floor follows.", 20);
     ext2Changes = applyStats({ trust: 15, narrative: 12 });
+    gs.stats.fudActive = false;
   } else if (ext2 === 1) {
     await showNarrative("You sell through a fresh wallet. Route through Jupiter. Three hops. Clean.\n\nYou pay your bills. You sleep through the night for the first time in weeks.", 18);
     ext2Changes = applyStats({ wallet: 3 });
-    if (chance(45)) {
+    if (risk(45)) {
       await delay(400);
       await showNarrative("On-chain detective with 80K followers: 'Traced CTO sells through 3 wallets. Thread 🧵'\n\nThe screenshots are everywhere. 'De-rugger selling his own bags' trends for 6 hours.", 20);
       ext2Changes = ext2Changes.concat(applyStats({ narrative: -25, trust: -15, hope: -10 }));
@@ -1845,6 +1923,7 @@ async function runWeek5() {
 
 async function runLegacy() {
   gs.phase = 'legacy';
+  saveCheckpoint();
 
   await showNarrative("CHAPTER 4: LEGACY", 15);
   await delay(400);
@@ -1872,7 +1951,7 @@ async function runLegacy() {
   let entry = addEntry();
   let changes;
   if (l1 === 0) {
-    if (chance(60)) {
+    if (risk(60)) {
       await showNarrative("You stop posting. Stop replying. Stop checking. The Discord notices within 48 hours. 'Where's the lead?' becomes 'I think they left.'\n\nWithout you, the energy drains. The floor slides. By month 4, " + gs.project + " is a ghost town with a Telegram that pings once a week.", 20);
       changes = applyStats({ burnout: -50 });
       await delay(800);
@@ -1921,7 +2000,7 @@ async function runLegacy() {
   const l2 = await showDecision("The Irony Rug Accusation", [
     { label: "Full transparency — post wallet + reasoning", desc: "'I sold 2 for rent. Here's my wallet. Still holding majority.' Trust +15 if believed." },
     { label: "Deny and lock remaining", desc: "Lock your remaining NFTs. 'I'm not going anywhere.' Cope label risk." },
-    { label: "Ignore it", desc: "FUD lingers. Hope -20/week until addressed." },
+    { label: "Ignore it", desc: "FUD lingers. Hope -20. The narrative hardens without you." },
     { label: "Lean into it — 'yeah I need to eat'", desc: "Humanizing. Trust +10 from real ones. Hype -10 from traders." }
   ]);
 
@@ -1929,6 +2008,7 @@ async function runLegacy() {
   if (l2 === 0) {
     await showNarrative("You screenshot your entire wallet history. Every transaction. Every hold. You post it with: 'I sold 2 to pay rent. I'm still holding 15. I've put more money INTO this project than I've ever taken out.'\n\nThe receipts are clear. Most of CT respects it. The FUD account deletes their post.", 20);
     changes = applyStats({ trust: 15, hope: 5, narrative: 10 });
+    gs.stats.fudActive = false;
   } else if (l2 === 1) {
     await showNarrative("You lock your remaining NFTs in a time-locked contract. 'There. Now nobody can say I'll rug.' The community appreciates the gesture.\n\nBut you also just locked up your only exit. If this project dies, those NFTs die with it. And you still need rent money.", 20);
     changes = applyStats({ trust: 10, burnout: 10, wallet: -0.5, narrative: 8 });
@@ -1969,6 +2049,7 @@ async function runLegacy() {
       await showNarrative("You go all in. Staking goes live. Merch store opens. A partnership with a mid-tier Solana project drops. The floor responds — slowly at first, then all at once.\n\n" + gs.project + " isn't a meme anymore. It's infrastructure.", 20);
       changes = applyStats({ hope: 25, trust: 20, hype: 15, treasury: -2, narrative: 20 });
       await delay(800);
+      if (await checkSpecialEndings()) return;
       showEndingScreen('phoenix');
       return;
     } else {
@@ -1979,6 +2060,7 @@ async function runLegacy() {
     await showNarrative("You stop trying to moon. You start trying to matter.\n\nWeekly art drops. Community calls every Thursday. A small but fierce group of holders who genuinely like each other. The floor is low but stable. Nobody's selling because nobody wants to leave.\n\n" + gs.project + " becomes the project people point to and say: 'that's what community actually looks like.'", 20);
     changes = applyStats({ hope: 10, trust: 15, burnout: -10, narrative: 10 });
     await delay(800);
+    if (await checkSpecialEndings()) return;
     showEndingScreen('cult_classic');
     return;
   } else if (l3 === 2) {
@@ -1986,6 +2068,7 @@ async function runLegacy() {
       await showNarrative("You kill " + gs.project + ". The name. The art. The Discord channel names. Everything.\n\nFrom the ashes, a new project rises. Same people. Same wallets. New identity.\n\nSome holders mourn the old name. Others are energized. The floor resets to zero. The community doesn't.", 20);
       changes = applyStats({ hope: 5, hype: 15, trust: -10 });
       await delay(800);
+      if (await checkSpecialEndings()) return;
       showEndingScreen('phoenix');
       return;
     } else {
@@ -1996,6 +2079,7 @@ async function runLegacy() {
     await showNarrative("You let go. Whatever happens to " + gs.project + " will happen on its own terms. You check in once a week. Then once a month.\n\nThe project finds its level — a quiet corner of Solana where 30 wallets hold forever and nothing ever changes.", 20);
     changes = applyStats({ burnout: -20 });
     await delay(800);
+    if (await checkSpecialEndings()) return;
     showEndingScreen('cult_classic');
     return;
   }
@@ -2006,38 +2090,8 @@ async function runLegacy() {
   dimPrevious();
   await delay(800);
 
-  // Check for special endings before fallback
-  // THE IRONY — player extracted and profited, narrative is dead
-  if (gs.stats.ironyFlag && gs.stats.narrative < 20 && gs.stats.wallet > 3) {
-    await showNarrative("You look at your wallet. " + gs.stats.wallet.toFixed(1) + " SOL. More than you started with. More than most holders will ever see again.\n\nThe project is still 'alive' — technically. But you already checked out. Wallet by wallet, you've been unwinding. Just like the original dev.\n\nThe only difference is you wrote better posts about it.", 22);
-    await delay(800);
-    showEndingScreen('irony');
-    return;
-  }
-
-  // NEW RUG ACCUSATIONS — ironyFlag + trust crashed
-  if (gs.stats.ironyFlag && gs.stats.trust < 20) {
-    await showNarrative("It starts with a thread. Then a hashtag. Then a Spaces call with 800 listeners where three people present 'evidence' that you were the rugger all along.\n\nThe screenshots. The wallet traces. The sells you thought nobody noticed. All curated into a narrative that's 30% true and 100% devastating.\n\n'De-rugger is the new rugger' trends for a day. By morning, your name is ash.", 22);
-    await delay(800);
-    showEndingScreen('new_rug_accusations');
-    return;
-  }
-
-  // IMMORTAL LORE — narrative transcended the project
-  if (gs.stats.narrative >= 80 && gs.stats.hope >= 40) {
-    await showNarrative("Something strange happened to " + gs.project + ". The floor doesn't matter anymore. The art doesn't matter anymore. What matters is the STORY.\n\nYears from now, degens will reference this project in threads. Not because of the chart — because of what it meant. How a community refused to die.\n\nYou didn't build a project. You built a legend.", 22);
-    await delay(800);
-    showEndingScreen('immortal_lore');
-    return;
-  }
-
-  // DEAD BUT WON'T DIE — zombie project, dead metrics, alive vibes
-  if (gs.stats.hope < 30 && gs.stats.trust > 30 && gs.stats.holders > 10) {
-    await showNarrative("By every metric, " + gs.project + " is dead. Floor: dust. Treasury: empty. Volume: zero.\n\nBut every few months, someone posts: '" + gs.project + " still holding.' And it pumps 200% on pure nostalgia before settling back to nothing.\n\nThe zombie project. Too stubborn to die. Too dead to live.", 22);
-    await delay(800);
-    showEndingScreen('dead_but_wont_die');
-    return;
-  }
+  // Special endings take priority over generic fallbacks
+  if (await checkSpecialEndings()) return;
 
   // Standard fallback
   if (gs.stats.hope >= 60 && gs.stats.trust >= 50) {
@@ -2049,11 +2103,50 @@ async function runLegacy() {
   }
 }
 
+// Special endings — checked before ANY generic ending fires, so a run that
+// earned THE IRONY can't get stolen by a fallback PHOENIX or CULT CLASSIC.
+async function checkSpecialEndings() {
+  // THE IRONY — player extracted and profited, narrative is dead
+  if (gs.stats.ironyFlag && gs.stats.narrative < 20 && gs.stats.wallet > 3) {
+    await showNarrative("You look at your wallet. " + gs.stats.wallet.toFixed(1) + " SOL. More than you started with. More than most holders will ever see again.\n\nThe project is still 'alive' — technically. But you already checked out. Wallet by wallet, you've been unwinding. Just like the original dev.\n\nThe only difference is you wrote better posts about it.", 22);
+    await delay(800);
+    showEndingScreen('irony');
+    return true;
+  }
+
+  // NEW RUG ACCUSATIONS — ironyFlag + trust crashed
+  if (gs.stats.ironyFlag && gs.stats.trust < 20) {
+    await showNarrative("It starts with a thread. Then a hashtag. Then a Spaces call with 800 listeners where three people present 'evidence' that you were the rugger all along.\n\nThe screenshots. The wallet traces. The sells you thought nobody noticed. All curated into a narrative that's 30% true and 100% devastating.\n\n'De-rugger is the new rugger' trends for a day. By morning, your name is ash.", 22);
+    await delay(800);
+    showEndingScreen('new_rug_accusations');
+    return true;
+  }
+
+  // IMMORTAL LORE — narrative transcended the project
+  if (gs.stats.narrative >= 80 && gs.stats.hope >= 40) {
+    await showNarrative("Something strange happened to " + gs.project + ". The floor doesn't matter anymore. The art doesn't matter anymore. What matters is the STORY.\n\nYears from now, degens will reference this project in threads. Not because of the chart — because of what it meant. How a community refused to die.\n\nYou didn't build a project. You built a legend.", 22);
+    await delay(800);
+    showEndingScreen('immortal_lore');
+    return true;
+  }
+
+  // DEAD BUT WON'T DIE — zombie project, dead metrics, alive vibes
+  if (gs.stats.hope < 30 && gs.stats.trust > 30 && gs.stats.holders > 10) {
+    await showNarrative("By every metric, " + gs.project + " is dead. Floor: dust. Treasury: empty. Volume: zero.\n\nBut every few months, someone posts: '" + gs.project + " still holding.' And it pumps 200% on pure nostalgia before settling back to nothing.\n\nThe zombie project. Too stubborn to die. Too dead to live.", 22);
+    await delay(800);
+    showEndingScreen('dead_but_wont_die');
+    return true;
+  }
+
+  return false;
+}
+
 // ============================================================
 // ENDINGS
 // ============================================================
 
 function showEndingScreen(ending) {
+  clearSaves();
   const endings = {
     phoenix: {
       title: 'PHOENIX SUCCESS',
@@ -2145,7 +2238,7 @@ function showEndingScreen(ending) {
   restartBtn.textContent = 'PLAY AGAIN';
   restartBtn.onclick = () => {
     playClick();
-    localStorage.removeItem('rugged_save');
+    clearSaves();
     location.reload();
   };
   entry.appendChild(restartBtn);
@@ -2155,6 +2248,13 @@ function showEndingScreen(ending) {
 }
 
 // --- Boot ---
+const chapterFns = {
+  hour0: runHour0,
+  week1: runWeek1,
+  week2: runWeek2,
+  week5: runWeek5,
+  legacy: runLegacy
+};
 startGame();
 </script>
 </body>
