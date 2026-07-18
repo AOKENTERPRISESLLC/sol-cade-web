@@ -312,6 +312,58 @@
   }
   .initials-mode-label span { color:var(--sol-purple); }
 
+  .initials-touch {
+    display:flex;
+    gap:8px;
+    margin-top:6px;
+  }
+  .init-btn {
+    padding:12px 16px;
+    background:var(--sol-panel);
+    border:1px solid var(--sol-border);
+    color:var(--sol-cyan);
+    font-family:'Orbitron',sans-serif;
+    font-size:15px;
+    border-radius:6px;
+    cursor:pointer;
+    -webkit-tap-highlight-color:transparent;
+    touch-action:manipulation;
+  }
+  .init-btn:active { background:var(--sol-border); }
+  .init-btn.ok {
+    border-color:var(--sol-green);
+    color:var(--sol-green);
+    letter-spacing:.1em;
+  }
+
+  #board-list {
+    display:none;
+    min-width:220px;
+    padding:10px 14px;
+    background:rgba(255,255,255,.02);
+    border:1px solid var(--sol-border);
+    border-radius:6px;
+  }
+  .board-title {
+    font-family:'Orbitron',sans-serif;
+    font-size:10px;
+    font-weight:700;
+    letter-spacing:.25em;
+    color:var(--sol-green);
+    text-align:center;
+    margin-bottom:6px;
+  }
+  .board-row {
+    display:flex;
+    justify-content:space-between;
+    gap:24px;
+    font-size:11px;
+    color:var(--text-dim);
+    letter-spacing:.08em;
+    line-height:1.7;
+  }
+  .board-row:first-of-type { color:var(--sol-cyan); }
+
   #mobile-controls {
     display:none;
     width:600px;
@@ -397,6 +449,7 @@
       <div class="overlay-logo">SOL<span>Asteroids</span></div>
       <div class="overlay-sub">SOL-Cade Alpha</div>
       <div class="asteroid-demo" id="demo-asteroids"></div>
+      <div id="board-list"></div>
       <div id="overlay-result" style="display:none; text-align:center;">
         <div class="overlay-score-label">Final Score</div>
         <div class="overlay-score" id="overlay-score-val">0</div>
@@ -416,8 +469,15 @@
       <div class="initials-title">ENTER YOUR INITIALS</div>
       <div class="initials-score" id="initials-score-display">0</div>
       <div class="initials-chars" id="initials-chars"></div>
+      <div class="initials-touch">
+        <button class="init-btn" id="init-up">&#9650;</button>
+        <button class="init-btn" id="init-down">&#9660;</button>
+        <button class="init-btn" id="init-left">&#9664;</button>
+        <button class="init-btn" id="init-right">&#9654;</button>
+        <button class="init-btn ok" id="init-ok">OK</button>
+      </div>
       <div class="initials-hint">
-        <span>&uarr; &darr;</span> SELECT &nbsp; <span>&rarr;</span> NEXT &nbsp; <span>ENTER</span> CONFIRM
+        <span>&uarr; &darr; &larr; &rarr;</span> / TAP &nbsp; <span>ENTER / OK</span> CONFIRM
       </div>
       <div class="initials-mode-label">FREE PLAY &mdash; <span>3 CHARACTERS</span></div>
     </div>
@@ -753,13 +813,22 @@ const SFX = (function(){
   let score = 0;
   let lives = 3;
   let wave = 1;
-  let hiScore = parseInt(localStorage.getItem('sol-asteroids-hi') || '0');
+  // Storage that can never take the game down (private mode, blocked storage, bad JSON)
+  const store = {
+    get(k){ try { return localStorage.getItem(k); } catch(e){ return null; } },
+    set(k,v){ try { localStorage.setItem(k,v); } catch(e){} }
+  };
+
+  let hiScore = parseInt(store.get('sol-asteroids-hi') || '0') || 0;
   let respawnTimer = 0;
   let gameOverTimer = 0;
-  let attractTimer = 0;
   let prevHiScore = hiScore; // track what hi was at game start
-  const ATTRACT_DELAY = 600; // frames (~10s at 60fps)
+  const ATTRACT_DELAY = 600; // 60Hz-equivalent frames (~10s)
   let attractIdleCounter = 0;
+
+  // Wave-clear beat — breather + the flash that could never render before
+  let waveClearPending = false;
+  let waveClearTimer = 0;
 
   // Beat timing
   let beatTimer = 0;
@@ -773,9 +842,9 @@ const SFX = (function(){
   const SHIP_FRICTION = 0.992;
   const SHIP_SIZE = 14;
 
-  // Bullets
+  // Bullets — classic 4-shot cap, slightly slower cadence so aim matters
   let bullets = [];
-  const MAX_BULLETS = 5;
+  const MAX_BULLETS = 4;
   const BULLET_SPEED = 7;
   const BULLET_LIFE = 55;
 
@@ -810,8 +879,12 @@ const SFX = (function(){
     if(obj.y > H) obj.y -= H;
   }
 
+  // Toroidal distance — space wraps, so the shortest path may cross an edge.
+  // Plain Euclidean let bullets at x=599 sail past asteroids at x=1.
   function dist(a,b){
-    return Math.hypot(a.x-b.x, a.y-b.y);
+    let dx = Math.abs(a.x-b.x); if(dx > W/2) dx = W - dx;
+    let dy = Math.abs(a.y-b.y); if(dy > H/2) dy = H - dy;
+    return Math.hypot(dx, dy);
   }
 
   function rnd(lo,hi){ return lo + Math.random()*(hi-lo); }
@@ -877,22 +950,23 @@ const SFX = (function(){
     ctx.restore();
   }
 
-  function updateShip(s){
+  function updateShip(s, F){
     if(!s) return;
-    if(s.invincible > 0) s.invincible--;
+    if(s.invincible > 0) s.invincible -= F;
     if(s.thrusting){
-      s.vx += Math.cos(s.angle) * SHIP_THRUST;
-      s.vy += Math.sin(s.angle) * SHIP_THRUST;
+      s.vx += Math.cos(s.angle) * SHIP_THRUST * F;
+      s.vy += Math.sin(s.angle) * SHIP_THRUST * F;
       const spd = Math.hypot(s.vx, s.vy);
       if(spd > SHIP_MAX_SPEED){
         s.vx = (s.vx/spd)*SHIP_MAX_SPEED;
         s.vy = (s.vy/spd)*SHIP_MAX_SPEED;
       }
     }
-    s.vx *= SHIP_FRICTION;
-    s.vy *= SHIP_FRICTION;
-    s.x += s.vx;
-    s.y += s.vy;
+    const fr = Math.pow(SHIP_FRICTION, F);
+    s.vx *= fr;
+    s.vy *= fr;
+    s.x += s.vx * F;
+    s.y += s.vy * F;
     wrap(s);
   }
 
@@ -934,10 +1008,10 @@ const SFX = (function(){
     ctx.restore();
   }
 
-  function updateAsteroid(a){
-    a.x += a.vx;
-    a.y += a.vy;
-    a.rotation += a.spin;
+  function updateAsteroid(a, F){
+    a.x += a.vx * F;
+    a.y += a.vy * F;
+    a.rotation += a.spin * F;
     wrap(a);
   }
 
@@ -959,9 +1033,15 @@ const SFX = (function(){
     const childMap = { large:'medium', medium:'small' };
     const child = childMap[a.size];
     if(!child) return; // small: no children
+    // Children inherit parent momentum and burst apart perpendicular to it —
+    // random velocities made splits feel weightless
+    const perp = Math.atan2(a.vy, a.vx) + Math.PI/2;
     for(let i=0; i<2; i++){
-      const offset = rnd(-5,5);
-      asteroids.push(createAsteroid(a.x+offset, a.y+offset, child));
+      const c = createAsteroid(a.x, a.y, child);
+      const kick = rnd(0.5, 1.1) * (i===0 ? 1 : -1);
+      c.vx = a.vx*0.8 + Math.cos(perp)*kick;
+      c.vy = a.vy*0.8 + Math.sin(perp)*kick;
+      asteroids.push(c);
     }
   }
 
@@ -989,10 +1069,10 @@ const SFX = (function(){
     ctx.restore();
   }
 
-  function updateBullet(b){
-    b.x += b.vx;
-    b.y += b.vy;
-    b.life--;
+  function updateBullet(b, F){
+    b.x += b.vx * F;
+    b.y += b.vy * F;
+    b.life -= F;
     wrap(b);
   }
 
@@ -1030,12 +1110,13 @@ const SFX = (function(){
     ctx.restore();
   }
 
-  function updateDebris(d){
-    d.x += d.vx;
-    d.y += d.vy;
-    d.vx *= 0.97;
-    d.vy *= 0.97;
-    d.life--;
+  function updateDebris(d, F){
+    d.x += d.vx * F;
+    d.y += d.vy * F;
+    const fr = Math.pow(0.97, F);
+    d.vx *= fr;
+    d.vy *= fr;
+    d.life -= F;
   }
 
   // ── Scoring ────────────────────────────────────────────────────
@@ -1152,6 +1233,9 @@ const SFX = (function(){
 
   function initAttract(){
     gameState = 'attract';
+    // Hide the title overlay — the demo used to play invisibly behind its
+    // 88%-opaque background, so no one ever saw attract mode
+    overlay.classList.add('hidden');
     attractShip = createShip();
     attractShip.invincible = 0;
     attractAsteroids = [];
@@ -1165,7 +1249,7 @@ const SFX = (function(){
     attractFireCooldown = 0;
   }
 
-  function updateAttract(){
+  function updateAttract(F){
     if(!attractShip) return;
     // Simple AI: rotate toward nearest asteroid and fire
     let nearest = null, nearDist = Infinity;
@@ -1179,18 +1263,18 @@ const SFX = (function(){
       let diff = targetAngle - attractShip.angle;
       while(diff > Math.PI) diff -= Math.PI*2;
       while(diff < -Math.PI) diff += Math.PI*2;
-      if(diff > 0.05) attractShip.angle += SHIP_ROTATE_SPEED;
-      else if(diff < -0.05) attractShip.angle -= SHIP_ROTATE_SPEED;
+      if(diff > 0.05) attractShip.angle += SHIP_ROTATE_SPEED * F;
+      else if(diff < -0.05) attractShip.angle -= SHIP_ROTATE_SPEED * F;
 
       // Thrust if far
       attractShip.thrusting = nearDist > 150;
       if(attractShip.thrusting){
-        attractShip.vx += Math.cos(attractShip.angle) * SHIP_THRUST * 0.5;
-        attractShip.vy += Math.sin(attractShip.angle) * SHIP_THRUST * 0.5;
+        attractShip.vx += Math.cos(attractShip.angle) * SHIP_THRUST * 0.5 * F;
+        attractShip.vy += Math.sin(attractShip.angle) * SHIP_THRUST * 0.5 * F;
       }
 
       // Fire
-      attractFireCooldown--;
+      attractFireCooldown -= F;
       if(Math.abs(diff) < 0.3 && attractFireCooldown <= 0 && attractBullets.length < 4){
         attractBullets.push({
           x: attractShip.x + Math.cos(attractShip.angle)*SHIP_SIZE,
@@ -1205,8 +1289,8 @@ const SFX = (function(){
       // Avoid close asteroids
       if(nearDist < 80){
         attractShip.thrusting = true;
-        attractShip.vx += Math.cos(attractShip.angle) * SHIP_THRUST;
-        attractShip.vy += Math.sin(attractShip.angle) * SHIP_THRUST;
+        attractShip.vx += Math.cos(attractShip.angle) * SHIP_THRUST * F;
+        attractShip.vy += Math.sin(attractShip.angle) * SHIP_THRUST * F;
       }
     }
 
@@ -1216,16 +1300,17 @@ const SFX = (function(){
       attractShip.vx = (attractShip.vx/spd)*SHIP_MAX_SPEED;
       attractShip.vy = (attractShip.vy/spd)*SHIP_MAX_SPEED;
     }
-    attractShip.vx *= SHIP_FRICTION;
-    attractShip.vy *= SHIP_FRICTION;
-    attractShip.x += attractShip.vx;
-    attractShip.y += attractShip.vy;
+    const afr = Math.pow(SHIP_FRICTION, F);
+    attractShip.vx *= afr;
+    attractShip.vy *= afr;
+    attractShip.x += attractShip.vx * F;
+    attractShip.y += attractShip.vy * F;
     wrap(attractShip);
 
     // Update bullets
     for(let i=attractBullets.length-1; i>=0; i--){
       const b = attractBullets[i];
-      b.x += b.vx; b.y += b.vy; b.life--;
+      b.x += b.vx * F; b.y += b.vy * F; b.life -= F;
       wrap(b);
       if(b.life <= 0){ attractBullets.splice(i,1); continue; }
       // Check hit
@@ -1248,7 +1333,7 @@ const SFX = (function(){
     }
 
     // Update asteroids
-    attractAsteroids.forEach(a=>updateAsteroid(a));
+    attractAsteroids.forEach(a=>updateAsteroid(a, F));
 
     // Ship vs asteroid collision — just respawn ship
     for(let ai=attractAsteroids.length-1; ai>=0; ai--){
@@ -1271,7 +1356,7 @@ const SFX = (function(){
 
     // Update debris
     for(let i=attractDebris.length-1; i>=0; i--){
-      updateDebris(attractDebris[i]);
+      updateDebris(attractDebris[i], F);
       if(attractDebris[i].life <= 0) attractDebris.splice(i,1);
     }
   }
@@ -1295,6 +1380,12 @@ const SFX = (function(){
     attractBullets.forEach(b=>drawBullet(b));
     attractDebris.forEach(d=>drawDebris(d));
     if(attractShip) drawShip(attractShip);
+  }
+
+  function exitAttract(){
+    gameState = 'title';
+    overlay.classList.remove('hidden');
+    attractIdleCounter = 0;
   }
 
   // ── Initials Entry ─────────────────────────────────────────────
@@ -1321,18 +1412,38 @@ const SFX = (function(){
     }
   }
 
+  function loadBoard(){
+    try {
+      const b = JSON.parse(store.get('sol-asteroids-board') || '[]');
+      return Array.isArray(b) ? b : [];
+    } catch(e){ return []; }
+  }
+
   function confirmInitials(){
     const name = initialsSlots.map(i=>ALPHABET[i]).join('');
     // Save hi-score with name
-    const board = JSON.parse(localStorage.getItem('sol-asteroids-board') || '[]');
+    const board = loadBoard();
     board.push({ name, score });
     board.sort((a,b) => b.score - a.score);
     if(board.length > 10) board.length = 10;
-    localStorage.setItem('sol-asteroids-board', JSON.stringify(board));
-    localStorage.setItem('sol-asteroids-hi', String(hiScore));
+    store.set('sol-asteroids-board', JSON.stringify(board));
+    store.set('sol-asteroids-hi', String(hiScore));
     SFX.confirm();
     initialsOverlay.classList.remove('active');
+    renderBoard();
     showGameOver();
+  }
+
+  // Title-screen top-5 — scores were saved but never shown to anyone
+  function renderBoard(){
+    const el = document.getElementById('board-list');
+    const board = loadBoard();
+    if(!board.length){ el.style.display = 'none'; return; }
+    el.style.display = 'block';
+    el.innerHTML = '<div class="board-title">TOP PILOTS</div>' +
+      board.slice(0,5).map((r,i) =>
+        `<div class="board-row"><span>${i+1}. ${r.name}</span><span>${r.score||0}</span></div>`
+      ).join('');
   }
 
   // ── Game Flow ──────────────────────────────────────────────────
@@ -1355,6 +1466,12 @@ const SFX = (function(){
     beatInterval = 50;
     beatTimer = 0;
     prevHiScore = hiScore;
+    waveClearPending = false;
+    waveClearTimer = 0;
+    // Fresh run — nothing held over from the last one
+    releaseAllInputs();
+    shootCooldown = 0;
+    hyperCooldown = 0;
   }
 
   function showGameOver(){
@@ -1385,35 +1502,52 @@ const SFX = (function(){
   let shootCooldown = 0;
   let hyperCooldown = 0;
 
+  // Initials actions — shared by keyboard and touch buttons
+  function initialsUp(){
+    SFX.tick();
+    initialsSlots[initialsPos] = (initialsSlots[initialsPos] + 1) % ALPHABET.length;
+    renderInitials();
+  }
+  function initialsDown(){
+    SFX.tick();
+    initialsSlots[initialsPos] = (initialsSlots[initialsPos] - 1 + ALPHABET.length) % ALPHABET.length;
+    renderInitials();
+  }
+  function initialsNext(){
+    SFX.tick();
+    if(initialsPos < 2) initialsPos++;
+    renderInitials();
+  }
+  function initialsPrev(){
+    SFX.tick();
+    if(initialsPos > 0) initialsPos--;
+    renderInitials();
+  }
+
+  // Touch/click controls for initials — keyboard-less phones were softlocked here
+  [['init-up', initialsUp], ['init-down', initialsDown],
+   ['init-left', initialsPrev], ['init-right', initialsNext],
+   ['init-ok', ()=>confirmInitials()]].forEach(([id, fn])=>{
+    document.getElementById(id).addEventListener('click', ()=>{ if(gameState === 'initials') fn(); });
+  });
+
   document.addEventListener('keydown', e=>{
     keys[e.code] = true;
     if(gameState === 'title' || gameState === 'attract'){
       if(e.code === 'Space' || e.code === 'Enter'){
         e.preventDefault();
         startGame();
+      } else if(gameState === 'attract'){
+        exitAttract();
       }
     }
     if(gameState === 'initials'){
       e.preventDefault();
-      if(e.code === 'ArrowUp'){
-        SFX.tick();
-        initialsSlots[initialsPos] = (initialsSlots[initialsPos] + 1) % ALPHABET.length;
-        renderInitials();
-      } else if(e.code === 'ArrowDown'){
-        SFX.tick();
-        initialsSlots[initialsPos] = (initialsSlots[initialsPos] - 1 + ALPHABET.length) % ALPHABET.length;
-        renderInitials();
-      } else if(e.code === 'ArrowRight'){
-        SFX.tick();
-        if(initialsPos < 2) initialsPos++;
-        renderInitials();
-      } else if(e.code === 'ArrowLeft'){
-        SFX.tick();
-        if(initialsPos > 0) initialsPos--;
-        renderInitials();
-      } else if(e.code === 'Enter'){
-        confirmInitials();
-      }
+      if(e.code === 'ArrowUp') initialsUp();
+      else if(e.code === 'ArrowDown') initialsDown();
+      else if(e.code === 'ArrowRight') initialsNext();
+      else if(e.code === 'ArrowLeft') initialsPrev();
+      else if(e.code === 'Enter') confirmInitials();
     }
     // Prevent scroll
     if(['ArrowUp','ArrowDown','ArrowLeft','ArrowRight','Space'].includes(e.code)){
@@ -1425,6 +1559,19 @@ const SFX = (function(){
   document.addEventListener('keyup', e=>{
     keys[e.code] = false;
   });
+
+  // Tap anywhere exits the attract demo back to the title
+  document.addEventListener('pointerdown', ()=>{
+    attractIdleCounter = 0;
+    if(gameState === 'attract') exitAttract();
+  });
+
+  // Never leave inputs stuck when focus is lost mid-hold
+  function releaseAllInputs(){
+    for(const k in keys) keys[k] = false;
+  }
+  window.addEventListener('blur', releaseAllInputs);
+  document.addEventListener('visibilitychange', releaseAllInputs);
 
   // Mobile controls
   const mobLeft = document.getElementById('mob-left');
@@ -1458,73 +1605,70 @@ const SFX = (function(){
   document.getElementById('sound-toggle').addEventListener('click', ()=> SFX.toggle());
 
   // ── Main Loop ──────────────────────────────────────────────────
-  function update(){
+  // Bullets keep flying (and hitting rocks) through death and game over —
+  // they used to freeze mid-air and thaw after respawn
+  function updateBulletsAndRocks(F){
+    for(let i=bullets.length-1; i>=0; i--){
+      updateBullet(bullets[i], F);
+      if(bullets[i].life <= 0) bullets.splice(i,1);
+    }
+    asteroids.forEach(a=>updateAsteroid(a, F));
+    for(let i=debris.length-1; i>=0; i--){
+      updateDebris(debris[i], F);
+      if(debris[i].life <= 0) debris.splice(i,1);
+    }
+    checkCollisions();
+  }
+
+  function update(F){
     if(gameState === 'playing'){
       // Input processing
-      if(keys['ArrowLeft']) ship && (ship.angle -= SHIP_ROTATE_SPEED);
-      if(keys['ArrowRight']) ship && (ship.angle += SHIP_ROTATE_SPEED);
+      if(keys['ArrowLeft']) ship && (ship.angle -= SHIP_ROTATE_SPEED * F);
+      if(keys['ArrowRight']) ship && (ship.angle += SHIP_ROTATE_SPEED * F);
       if(ship){
         ship.thrusting = !!keys['ArrowUp'];
-        if(ship.thrusting && Math.random() < 0.3) SFX.thrust();
+        if(ship.thrusting && Math.random() < 0.3 * F) SFX.thrust();
       }
 
-      shootCooldown--;
+      shootCooldown -= F;
       if(keys['Space'] && shootCooldown <= 0 && ship){
         fireBullet();
-        shootCooldown = 8;
+        shootCooldown = 12;
       }
 
-      hyperCooldown--;
+      hyperCooldown -= F;
       if(keys['KeyH'] && hyperCooldown <= 0 && ship){
         hyperspace();
         hyperCooldown = 30;
       }
 
-      // Update ship
-      updateShip(ship);
+      updateShip(ship, F);
+      updateBulletsAndRocks(F);
 
-      // Update bullets
-      for(let i=bullets.length-1; i>=0; i--){
-        updateBullet(bullets[i]);
-        if(bullets[i].life <= 0) bullets.splice(i,1);
-      }
-
-      // Update asteroids
-      asteroids.forEach(a=>updateAsteroid(a));
-
-      // Update debris
-      for(let i=debris.length-1; i>=0; i--){
-        updateDebris(debris[i]);
-        if(debris[i].life <= 0) debris.splice(i,1);
-      }
-
-      // Collisions
-      checkCollisions();
-
-      // Check wave clear
-      if(asteroids.length === 0 && gameState === 'playing'){
-        nextWave();
+      // Wave clear — breather + flash, then next wave
+      if(waveClearPending){
+        waveClearTimer -= F;
+        if(waveClearTimer <= 0){
+          waveClearPending = false;
+          nextWave();
+        }
+      } else if(asteroids.length === 0 && gameState === 'playing'){
+        waveClearPending = true;
+        waveClearTimer = 90;
+        SFX.waveClear();
       }
 
       // Background beat
-      beatTimer++;
+      beatTimer += F;
       if(beatTimer >= beatInterval){
         beatTimer = 0;
         SFX.beat();
       }
-
-      // Attract idle timer
-      attractIdleCounter++;
     }
     else if(gameState === 'dying'){
-      // Update debris during death
-      for(let i=debris.length-1; i>=0; i--){
-        updateDebris(debris[i]);
-        if(debris[i].life <= 0) debris.splice(i,1);
-      }
-      asteroids.forEach(a=>updateAsteroid(a));
+      updateBulletsAndRocks(F);
 
-      respawnTimer--;
+      respawnTimer -= F;
       if(respawnTimer <= 0){
         // Check if center is safe
         let safe = true;
@@ -1540,30 +1684,26 @@ const SFX = (function(){
       }
     }
     else if(gameState === 'gameover'){
-      for(let i=debris.length-1; i>=0; i--){
-        updateDebris(debris[i]);
-        if(debris[i].life <= 0) debris.splice(i,1);
-      }
-      asteroids.forEach(a=>updateAsteroid(a));
+      updateBulletsAndRocks(F);
 
-      gameOverTimer--;
+      gameOverTimer -= F;
       if(gameOverTimer <= 0){
         if(score > 0 && score > prevHiScore){
           showInitials();
         } else {
-          localStorage.setItem('sol-asteroids-hi', String(hiScore));
+          store.set('sol-asteroids-hi', String(hiScore));
           showGameOver();
         }
       }
     }
     else if(gameState === 'title'){
-      attractIdleCounter++;
+      attractIdleCounter += F;
       if(attractIdleCounter > ATTRACT_DELAY){
         initAttract();
       }
     }
     else if(gameState === 'attract'){
-      updateAttract();
+      updateAttract(F);
     }
   }
 
@@ -1596,15 +1736,15 @@ const SFX = (function(){
     // Draw ship
     if(ship) drawShip(ship);
 
-    // Wave clear flash
-    if(gameState === 'playing' && asteroids.length === 0){
+    // Wave clear flash (now actually reachable — 1.5s breather before next wave)
+    if(gameState === 'playing' && waveClearPending){
       ctx.save();
       ctx.font = 'bold 24px Orbitron';
       ctx.fillStyle = '#14F195';
       ctx.shadowColor = '#14F195';
       ctx.shadowBlur = 20;
       ctx.textAlign = 'center';
-      ctx.fillText('WAVE ' + wave, W/2, H/2 - 20);
+      ctx.fillText('WAVE ' + wave + ' CLEAR', W/2, H/2 - 20);
       ctx.restore();
     }
 
@@ -1625,8 +1765,14 @@ const SFX = (function(){
     }
   }
 
-  function loop(){
-    update();
+  // Frame-factor loop: F = 1.0 at 60Hz, 0.5 at 120Hz — the sim runs the same
+  // real-time speed on every display (it used to run 2x fast on 120Hz phones)
+  let lastTs = performance.now();
+  function loop(ts){
+    if(ts === undefined) ts = performance.now();
+    const F = Math.max(0, Math.min((ts - lastTs) / (1000/60), 3));
+    lastTs = ts;
+    update(F);
     draw();
     requestAnimationFrame(loop);
   }
@@ -1634,6 +1780,7 @@ const SFX = (function(){
   // ── Init ───────────────────────────────────────────────────────
   updateHUD();
   updateLivesDisplay();
+  renderBoard();
   loop();
 
 })();
