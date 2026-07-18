@@ -319,6 +319,58 @@
     opacity:0.7;
   }
 
+  .initials-touch {
+    display:flex;
+    gap:8px;
+    margin-top:6px;
+  }
+  .init-btn {
+    padding:12px 16px;
+    background:var(--sol-panel);
+    border:1px solid var(--sol-border);
+    color:var(--sol-cyan);
+    font-family:'Orbitron',sans-serif;
+    font-size:15px;
+    border-radius:6px;
+    cursor:pointer;
+    -webkit-tap-highlight-color:transparent;
+    touch-action:manipulation;
+  }
+  .init-btn:active { background:var(--sol-border); }
+  .init-btn.ok {
+    border-color:var(--sol-green);
+    color:var(--sol-green);
+    letter-spacing:.1em;
+  }
+
+  #board-list {
+    display:none;
+    min-width:220px;
+    padding:10px 14px;
+    background:rgba(255,255,255,.02);
+    border:1px solid var(--sol-border);
+    border-radius:6px;
+  }
+  .board-title {
+    font-family:'Orbitron',sans-serif;
+    font-size:10px;
+    font-weight:700;
+    letter-spacing:.25em;
+    color:var(--sol-green);
+    text-align:center;
+    margin-bottom:6px;
+  }
+  .board-row {
+    display:flex;
+    justify-content:space-between;
+    gap:24px;
+    font-size:11px;
+    color:var(--text-dim);
+    letter-spacing:.08em;
+    line-height:1.7;
+  }
+  .board-row:first-of-type { color:var(--sol-cyan); }
+
   #mobile-controls {
     display:none;
     width:600px;
@@ -397,6 +449,7 @@
       <div class="overlay-logo">SOL<span>Invaders</span></div>
       <div class="overlay-sub">SOL-Cade Alpha</div>
       <div class="enemy-demo" id="demo-enemies"></div>
+      <div id="board-list"></div>
       <div id="overlay-result" style="display:none; text-align:center;">
         <div class="overlay-score-label">Final Score</div>
         <div class="overlay-score" id="overlay-score-val">0</div>
@@ -415,8 +468,15 @@
       <div class="initials-title">ENTER YOUR INITIALS</div>
       <div class="initials-score" id="initials-score-display">0</div>
       <div class="initials-chars" id="initials-chars"></div>
+      <div class="initials-touch">
+        <button class="init-btn" id="init-up">▲</button>
+        <button class="init-btn" id="init-down">▼</button>
+        <button class="init-btn" id="init-left">◀</button>
+        <button class="init-btn" id="init-right">▶</button>
+        <button class="init-btn ok" id="init-ok">OK</button>
+      </div>
       <div class="initials-hint">
-        <span>↑ ↓</span> SELECT &nbsp; <span>→</span> NEXT &nbsp; <span>ENTER</span> CONFIRM
+        <span>↑ ↓ ← →</span> / TAP &nbsp; <span>ENTER / OK</span> CONFIRM
       </div>
       <div class="initials-mode-label">FREE PLAY — <span>3 CHARACTERS</span></div>
       <div class="paid-hint">CONNECT WALLET + 0.25 USDC FOR 24 CHARACTERS</div>
@@ -572,7 +632,10 @@ const SFX = (function(){
     gain.gain.setValueAtTime(0.07, ctx.currentTime);
     osc.connect(gain); gain.connect(ctx.destination);
     lfo.start(ctx.currentTime); osc.start(ctx.currentTime);
-    return { stop(t){ gain.gain.exponentialRampToValueAtTime(0.001,t+0.05); osc.stop(t+0.06); lfo.stop(t+0.06); }};
+    return { stop(){ try {
+      const t = ctx.currentTime;
+      gain.gain.exponentialRampToValueAtTime(0.001,t+0.05); osc.stop(t+0.06); lfo.stop(t+0.06);
+    } catch(e){} }};
   }
 
   function ufoHit(){
@@ -811,11 +874,19 @@ const C = {
   yellow:'#FFD700', orange:'#FF8C00', white:'#E0E0FF'
 };
 
-let hiScore = parseInt(localStorage.getItem('solInvadersHi')) || 0;
-let hiName = localStorage.getItem('solInvadersHiName') || 'AAA';
+// Storage that can never take the game down (private mode, blocked storage, bad JSON)
+const store = {
+  get(k){ try { return localStorage.getItem(k); } catch(e){ return null; } },
+  set(k,v){ try { localStorage.setItem(k,v); } catch(e){} }
+};
+
+let hiScore = parseInt(store.get('solInvadersHi')) || 0;
+let hiName = store.get('solInvadersHiName') || 'AAA';
 
 // Leaderboard (local, top 5)
-let leaderboard = JSON.parse(localStorage.getItem('solInvadersBoard') || '[]');
+let leaderboard;
+try { leaderboard = JSON.parse(store.get('solInvadersBoard') || '[]'); } catch(e){ leaderboard = []; }
+if(!Array.isArray(leaderboard)) leaderboard = [];
 
 let state='idle', paused=false;
 let score=0, lives=3, wave=1;
@@ -858,6 +929,10 @@ let sinistarActive = false;
 let sinistarTimer = 0;
 let sinistarPhase = 0; // 0=crack, 1=face, 2=text, 3=fade
 let sinistarCracks = [];
+let sinistarSeen = false; // once per page load, deliberately NOT reset in initGame
+
+// Death beat — gameplay freezes for a moment after losing a life
+let deathPause = 0;
 
 const ENEMY_TYPES = [
   {rows:[0],    pts:30, color:C.pink,   size:14, shape:'diamond'},
@@ -897,38 +972,51 @@ function renderInitialsSlots(){
   }
 }
 
+function initialsCharUp(){
+  initialsChars[initialsPos] = (initialsChars[initialsPos] + 1) % CHAR_SET.length;
+  SFX.tick();
+  renderInitialsSlots();
+}
+function initialsCharDown(){
+  initialsChars[initialsPos] = (initialsChars[initialsPos] - 1 + CHAR_SET.length) % CHAR_SET.length;
+  SFX.tick();
+  renderInitialsSlots();
+}
+function initialsNext(){
+  if(initialsPos < initialMaxLen - 1){
+    initialsPos++;
+    if(initialsPos >= initialsChars.length) initialsChars.push(0);
+    SFX.tick();
+    renderInitialsSlots();
+  }
+}
+function initialsPrev(){
+  if(initialsPos > 0){
+    initialsPos--;
+    SFX.tick();
+    renderInitialsSlots();
+  }
+}
+
 function handleInitialsKey(e){
   if(!initialsActive) return;
   const key = e.key;
 
   if(key === 'ArrowUp' && !initialsDebounce['up']){
     initialsDebounce['up'] = true;
-    initialsChars[initialsPos] = (initialsChars[initialsPos] + 1) % CHAR_SET.length;
-    SFX.tick();
-    renderInitialsSlots();
+    initialsCharUp();
   }
   if(key === 'ArrowDown' && !initialsDebounce['down']){
     initialsDebounce['down'] = true;
-    initialsChars[initialsPos] = (initialsChars[initialsPos] - 1 + CHAR_SET.length) % CHAR_SET.length;
-    SFX.tick();
-    renderInitialsSlots();
+    initialsCharDown();
   }
   if(key === 'ArrowRight' && !initialsDebounce['right']){
     initialsDebounce['right'] = true;
-    if(initialsPos < initialMaxLen - 1){
-      initialsPos++;
-      if(initialsPos >= initialsChars.length) initialsChars.push(0);
-      SFX.tick();
-      renderInitialsSlots();
-    }
+    initialsNext();
   }
   if(key === 'ArrowLeft' && !initialsDebounce['left']){
     initialsDebounce['left'] = true;
-    if(initialsPos > 0){
-      initialsPos--;
-      SFX.tick();
-      renderInitialsSlots();
-    }
+    initialsPrev();
   }
   if(key === 'Enter' && !initialsDebounce['enter']){
     initialsDebounce['enter'] = true;
@@ -936,6 +1024,13 @@ function handleInitialsKey(e){
   }
   e.preventDefault();
 }
+
+// Touch/click controls for initials — keyboard-less phones were softlocked here
+[['init-up', initialsCharUp], ['init-down', initialsCharDown],
+ ['init-left', initialsPrev], ['init-right', initialsNext],
+ ['init-ok', ()=>confirmInitials()]].forEach(([id, fn])=>{
+  document.getElementById(id).addEventListener('click', ()=>{ if(initialsActive) fn(); });
+});
 
 function handleInitialsKeyUp(e){
   if(e.key === 'ArrowUp') initialsDebounce['up'] = false;
@@ -952,16 +1047,28 @@ function confirmInitials(){
   leaderboard.push({name, score, wave, date: new Date().toISOString().slice(0,10)});
   leaderboard.sort((a,b) => b.score - a.score);
   leaderboard = leaderboard.slice(0, 5);
-  localStorage.setItem('solInvadersBoard', JSON.stringify(leaderboard));
+  store.set('solInvadersBoard', JSON.stringify(leaderboard));
 
   if(score > 0 && score >= hiScore){
     hiName = name;
-    localStorage.setItem('solInvadersHiName', hiName);
+    store.set('solInvadersHiName', hiName);
   }
 
   initialsActive = false;
   document.getElementById('initials-overlay').classList.remove('active');
+  renderBoard();
   showGameOver();
+}
+
+// Title-screen top-5 — the reason to replay, previously entered but never shown
+function renderBoard(){
+  const el = document.getElementById('board-list');
+  if(!leaderboard.length){ el.style.display = 'none'; return; }
+  el.style.display = 'block';
+  el.innerHTML = '<div class="board-title">TOP PILOTS</div>' +
+    leaderboard.map((r,i) =>
+      `<div class="board-row"><span>${i+1}. ${r.name}</span><span>${(r.score||0).toLocaleString()} · W${r.wave||1}</span></div>`
+    ).join('');
 }
 
 // ── Draw helpers ───────────────────────────────────────────────────
@@ -1182,6 +1289,7 @@ function initGame(){
   spawnBarriers();
   bullets=[]; enemyBullets=[]; particles=[];
   shakeDur=0; shakeX=0; shakeY=0;
+  deathPause=0;
   updateHUD();
 }
 
@@ -1272,9 +1380,9 @@ function attractUpdate(dt){
     player.x = Math.max(12, Math.min(W-12, player.x));
   }
 
-  // Fire when roughly aligned
-  if(Math.abs(dx) < 20 && !fireDebounce){
-    bullets.push({x:player.x, y:player.y-14, speed:420});
+  // Fire when roughly aligned (same one-shot cap as the player)
+  if(Math.abs(dx) < 20 && bullets.length===0 && !fireDebounce){
+    bullets.push({x:player.x, y:player.y-14, py:player.y-14, speed:420});
     fireDebounce = true;
     SFX.shoot();
     setTimeout(()=>{ fireDebounce=false; }, 250);
@@ -1297,9 +1405,8 @@ function startAttractMode(){
   paused = false;
   document.getElementById('overlay').classList.add('hidden');
   document.getElementById('overlay-result').style.display='none';
-  if(animId) cancelAnimationFrame(animId);
-  lastTime = performance.now();
-  animId = requestAnimationFrame(loop);
+  // NOTE: never touch the RAF loop here — one permanent loop owns the frame
+  // (restarting it from inside update() used to spawn a second, uncancellable loop)
 }
 
 function stopAttractMode(){
@@ -1332,30 +1439,17 @@ function update(dt){
     attractUpdate(dt);
   }
 
+  // Sinistar teaser runs during state 'over'
+  if(sinistarActive) updateSinistar(dt);
+
   if(state!=='playing') return;
 
-  // Screen shake
-  if(shakeDur > 0){
-    shakeDur -= dt;
-    shakeX = (Math.random()-0.5) * shakeIntensity * 2;
-    shakeY = (Math.random()-0.5) * shakeIntensity * 2;
-  } else {
-    shakeX=0; shakeY=0;
-  }
+  updateJuice(dt);
 
-  // Score popups
-  scorePopups.forEach(p=>p.life-=dt);
-  scorePopups = scorePopups.filter(p=>p.life>0);
-
-  // Streak timer
-  if(streakTimer > 0){
-    streakTimer -= dt;
-    if(streakTimer <= 0) streakCount = 0;
-  }
-  if(streakPopup){
-    streakPopup.life -= dt;
-    if(streakPopup.life <= 0) streakPopup = null;
-  }
+  // Death beat — gameplay freezes, juice keeps running.
+  // Bullet clear lives HERE: inside loseLife() it would be clobbered by the
+  // enemyBullets.filter() assignment that loseLife is called from.
+  if(deathPause > 0){ deathPause -= dt; enemyBullets.length = 0; return; }
 
   // Player (skip if attract mode — AI handles it)
   if(!attractMode){
@@ -1363,20 +1457,19 @@ function update(dt){
       ? -1 : (keys['ArrowRight']||keys['d']||mobileRight) ? 1 : 0;
     player.x = Math.max(12, Math.min(W-12, player.x + moving*player.speed*dt));
 
+    // Classic cap: one player shot on screen — hold to re-fire the instant it clears
     const wantFire = keys[' ']||keys['z']||mobileFire;
-    if(wantFire && !fireDebounce){
-      bullets.push({x:player.x, y:player.y-14, speed:420});
-      fireDebounce=true;
+    if(wantFire && bullets.length===0){
+      bullets.push({x:player.x, y:player.y-14, py:player.y-14, speed:420});
       SFX.shoot();
     }
-    if(!wantFire) fireDebounce=false;
   }
 
   if(player.invincible>0) player.invincible-=dt;
 
-  // Player bullets
+  // Player bullets (py = previous position, for swept collision)
   bullets = bullets.filter(b=>b.y>-10);
-  bullets.forEach(b=>b.y -= b.speed*dt);
+  bullets.forEach(b=>{ b.py = b.y; b.y -= b.speed*dt; });
 
   // Enemy movement — classic tick-based stepping like the original
   const alive = enemies.filter(e=>!e.dead);
@@ -1445,17 +1538,17 @@ function update(dt){
     shootTimer = Math.max(0.35, shootTimer);
   }
 
-  // Enemy bullets
+  // Enemy bullets (py = previous position, for swept collision)
   enemyBullets = enemyBullets.filter(b=>b.y<H+10);
-  enemyBullets.forEach(b=>b.y += b.speed*dt);
+  enemyBullets.forEach(b=>{ b.py = b.y; b.y += b.speed*dt; });
 
   // Collisions: player bullets vs mystery ship
   if(mysteryShip){
     bullets = bullets.filter(b=>{
       if(!mysteryShip) return true;
-      if(Math.abs(b.x-mysteryShip.x)<18 && Math.abs(b.y-mysteryShip.y)<10){
+      if(Math.abs(b.x-mysteryShip.x)<18 && segHit(b, mysteryShip.y-10, mysteryShip.y+10)){
         score += mysteryShip.pts;
-        if(score>hiScore){ hiScore=score; localStorage.setItem('solInvadersHi',hiScore); }
+        if(score>hiScore){ hiScore=score; store.set('solInvadersHi',hiScore); }
         spawnScorePopup(mysteryShip.x, mysteryShip.y, mysteryShip.pts, C.yellow);
         spawnExplosion(mysteryShip.x, mysteryShip.y, C.yellow);
         triggerShake(4, 0.2);
@@ -1475,10 +1568,10 @@ function update(dt){
     for(let e of enemies){
       if(e.dead) continue;
       const t=ENEMY_TYPES[e.type];
-      if(Math.abs(b.x-e.x)<t.size && Math.abs(b.y-e.y)<t.size){
+      if(Math.abs(b.x-e.x)<t.size && segHit(b, e.y-t.size, e.y+t.size)){
         e.dead=true;
         score += t.pts;
-        if(score>hiScore){ hiScore=score; localStorage.setItem('solInvadersHi',hiScore); }
+        if(score>hiScore){ hiScore=score; store.set('solInvadersHi',hiScore); }
         spawnExplosion(e.x,e.y,t.color);
         spawnScorePopup(e.x, e.y, t.pts, t.color);
         SFX.enemyHit();
@@ -1495,7 +1588,7 @@ function update(dt){
     for(let bar of barriers){
       for(let bl of bar.blocks){
         if(!bl.alive) continue;
-        if(b.x>=bl.x&&b.x<=bl.x+bl.w&&b.y>=bl.y&&b.y<=bl.y+bl.h){
+        if(b.x>=bl.x&&b.x<=bl.x+bl.w&&segHit(b, bl.y, bl.y+bl.h)){
           bl.hp--; if(bl.hp<=0) bl.alive=false;
           return false;
         }
@@ -1507,7 +1600,7 @@ function update(dt){
   // Collisions: enemy bullets vs player
   if(player.invincible<=0){
     enemyBullets = enemyBullets.filter(b=>{
-      if(Math.abs(b.x-player.x)<14 && Math.abs(b.y-player.y)<14){
+      if(Math.abs(b.x-player.x)<14 && segHit(b, player.y-14, player.y+14)){
         loseLife();
         return false;
       }
@@ -1525,7 +1618,7 @@ function update(dt){
     for(let bar of barriers){
       for(let bl of bar.blocks){
         if(!bl.alive) continue;
-        if(b.x>=bl.x&&b.x<=bl.x+bl.w&&b.y>=bl.y&&b.y<=bl.y+bl.h){
+        if(b.x>=bl.x&&b.x<=bl.x+bl.w&&segHit(b, bl.y, bl.y+bl.h)){
           bl.hp--; if(bl.hp<=0) bl.alive=false;
           return false;
         }
@@ -1540,10 +1633,10 @@ function update(dt){
     bullets = bullets.filter(b => {
       for(let s of centipede){
         if(s.dead) continue;
-        if(Math.abs(b.x - s.x) < 8 && Math.abs(b.y - s.y) < 8){
+        if(Math.abs(b.x - s.x) < 8 && segHit(b, s.y-8, s.y+8)){
           s.dead = true;
           score += s.pts;
-          if(score > hiScore){ hiScore = score; localStorage.setItem('solInvadersHi', hiScore); }
+          if(score > hiScore){ hiScore = score; store.set('solInvadersHi', hiScore); }
           spawnScorePopup(s.x, s.y, s.pts, C.purple);
           spawnExplosion(s.x, s.y, C.purple);
           SFX.centipedeSegHit();
@@ -1569,10 +1662,49 @@ function update(dt){
     }
   }
 
-  // Chomper update
-  if(chomperActive) updateChomper(dt);
+  // Chomper update + shootable (200 pts stops the feeding frenzy)
+  if(chomperActive){
+    updateChomper(dt);
+    bullets = bullets.filter(b=>{
+      if(chomper && Math.abs(b.x-chomper.x)<12 && segHit(b, chomper.y-12, chomper.y+12)){
+        score += 200;
+        if(score>hiScore){ hiScore=score; store.set('solInvadersHi',hiScore); }
+        spawnScorePopup(chomper.x, chomper.y, 200, C.yellow);
+        spawnExplosion(chomper.x, chomper.y, C.yellow);
+        SFX.ufoHit();
+        registerKill();
+        updateHUD();
+        chomperActive=false; chomper=null;
+        return false;
+      }
+      return true;
+    });
+  }
+}
 
-  // Particles
+// Shake, popups, streaks, particles — the feedback layer, shared by
+// normal play and the death-pause freeze
+function updateJuice(dt){
+  if(shakeDur > 0){
+    shakeDur -= dt;
+    shakeX = (Math.random()-0.5) * shakeIntensity * 2;
+    shakeY = (Math.random()-0.5) * shakeIntensity * 2;
+  } else {
+    shakeX=0; shakeY=0;
+  }
+
+  scorePopups.forEach(p=>p.life-=dt);
+  scorePopups = scorePopups.filter(p=>p.life>0);
+
+  if(streakTimer > 0){
+    streakTimer -= dt;
+    if(streakTimer <= 0) streakCount = 0;
+  }
+  if(streakPopup){
+    streakPopup.life -= dt;
+    if(streakPopup.life <= 0) streakPopup = null;
+  }
+
   particles.forEach(p=>{
     p.x+=p.vx*dt; p.y+=p.vy*dt;
     p.vy+=120*dt;
@@ -1581,9 +1713,18 @@ function update(dt){
   particles=particles.filter(p=>p.life>0);
 }
 
+// Swept collision: does bullet b's path this frame cross the y-band [yMin,yMax]?
+// Fast shots used to tunnel through 8px shield blocks on dropped frames.
+function segHit(b, yMin, yMax){
+  const py = (b.py === undefined) ? b.y : b.py;
+  return Math.min(b.y, py) <= yMax && Math.max(b.y, py) >= yMin;
+}
+
 function loseLife(){
+  if(player.invincible>0) return; // atomic: overlapping hits in one frame cost ONE life
   lives--;
   player.invincible=2;
+  deathPause=0.5; // shots in flight are cleared by the death-pause block in update()
   spawnExplosion(player.x,player.y,C.green);
   SFX.playerHit();
   triggerShake(8, 0.3);
@@ -1828,14 +1969,10 @@ function updateChomper(dt){
     if(e.dead) return;
     if(e.row !== chomper.targetRow) return;
     if(Math.abs(e.x - chomper.x) < 14 && Math.abs(e.y - chomper.y) < 14){
+      // Chomper EATS your points — no free score; shoot it (200) to stop the buffet
       e.dead = true;
       chomper.eatenCount++;
-      const pts = 50 * chomper.eatenCount;
-      score += pts;
-      if(score > hiScore){ hiScore = score; localStorage.setItem('solInvadersHi', hiScore); }
-      spawnScorePopup(e.x, e.y, pts, C.yellow);
       SFX.chomperWaka();
-      updateHUD();
     }
   });
 
@@ -2081,9 +2218,9 @@ function drawSinistar(){
 function gameOver(){
   state='over';
   if(mysterySound){ mysterySound.stop(0); mysterySound=null; }
-  SFX.gameOverSfx();
 
   if(attractMode){
+    SFX.gameOverSfx();
     // Attract mode: just restart after a pause
     setTimeout(()=>{
       if(attractMode) startAttractMode();
@@ -2091,6 +2228,15 @@ function gameOver(){
     // Show brief game over on canvas
     return;
   }
+
+  // Rare: THE CHAIN CONSUMES this run's game over — once per session, wave 3+
+  if(!sinistarSeen && wave >= 3 && Math.random() < 0.25){
+    sinistarSeen = true;
+    startSinistarTeaser(); // its own roar replaces the game-over sting;
+    return;                // updateSinistar routes to initials/game-over after
+  }
+
+  SFX.gameOverSfx();
 
   // Normal game over
   if(score > 0){
@@ -2184,6 +2330,9 @@ function render(){
   // Streak popup
   drawStreakPopup();
 
+  // Sinistar teaser overlay (game-over hijack)
+  drawSinistar();
+
   // Attract mode label
   if(attractMode && state==='playing'){
     ctx.globalAlpha = 0.5 + Math.sin(Date.now()*0.003)*0.3;
@@ -2205,7 +2354,7 @@ function render(){
     ctx.fillText('PAUSED',W/2,H/2);
     ctx.font='12px Share Tech Mono, monospace';
     ctx.fillStyle='rgba(200,200,255,.4)';
-    ctx.fillText('PRESS P TO RESUME',W/2,H/2+32);
+    ctx.fillText('P OR TAP TO RESUME',W/2,H/2+32);
     ctx.textAlign='left';
   }
 
@@ -2251,7 +2400,8 @@ window.addEventListener('keydown',e=>{
   // Reset attract idle timer on any input
   attractTimer = 0;
 
-  keys[e.key]=true;
+  // Normalize letters so CapsLock/Shift can't break movement keys
+  keys[e.key.length===1 ? e.key.toLowerCase() : e.key]=true;
   if(e.key==='p'||e.key==='P'){
     if(state==='playing') paused=!paused;
   }
@@ -2260,7 +2410,17 @@ window.addEventListener('keydown',e=>{
 
 window.addEventListener('keyup',e=>{
   if(initialsActive){ handleInitialsKeyUp(e); return; }
-  keys[e.key]=false;
+  keys[e.key.length===1 ? e.key.toLowerCase() : e.key]=false;
+});
+
+// Never leave inputs stuck when focus is lost mid-hold
+function releaseAllInputs(){
+  keys={}; mobileLeft=false; mobileRight=false; mobileFire=false; fireDebounce=false;
+}
+window.addEventListener('blur', releaseAllInputs);
+document.addEventListener('visibilitychange', ()=>{
+  releaseAllInputs();
+  if(document.hidden && state==='playing' && !attractMode) paused=true;
 });
 
 // Mouse/touch also resets attract timer and stops attract mode
@@ -2271,13 +2431,21 @@ window.addEventListener('keyup',e=>{
   });
 });
 
-// Mobile
-document.getElementById('mob-left').addEventListener('pointerdown',()=>{ mobileLeft=true; attractTimer=0; });
-document.getElementById('mob-left').addEventListener('pointerup',()=>mobileLeft=false);
-document.getElementById('mob-right').addEventListener('pointerdown',()=>{ mobileRight=true; attractTimer=0; });
-document.getElementById('mob-right').addEventListener('pointerup',()=>mobileRight=false);
-document.getElementById('mob-fire').addEventListener('pointerdown',()=>{ mobileFire=true; attractTimer=0; });
-document.getElementById('mob-fire').addEventListener('pointerup',()=>mobileFire=false);
+// Tap-to-resume — auto-pause on hidden tab left phones with no way back (no P key)
+canvas.addEventListener('pointerdown', ()=>{
+  if(paused && state==='playing' && !attractMode) paused=false;
+});
+
+// Mobile — release on EVERY exit path (finger slide-off used to leave buttons stuck held)
+function bindHold(id, set){
+  const el = document.getElementById(id);
+  el.addEventListener('pointerdown', ()=>{ set(true); attractTimer=0; });
+  ['pointerup','pointercancel','pointerleave','lostpointercapture'].forEach(evt=>
+    el.addEventListener(evt, ()=>set(false)));
+}
+bindHold('mob-left',  v=>mobileLeft=v);
+bindHold('mob-right', v=>mobileRight=v);
+bindHold('mob-fire',  v=>mobileFire=v);
 
 // ── Start ──────────────────────────────────────────────────────────
 document.getElementById('startBtn').addEventListener('click',startGame);
@@ -2294,9 +2462,6 @@ function startGame(){
   document.getElementById('overlay-result').style.display='none';
   document.getElementById('credit-label').textContent='CREDIT 1';
   updateHUD();
-  if(animId) cancelAnimationFrame(animId);
-  lastTime=performance.now();
-  animId=requestAnimationFrame(loop);
 }
 
 // Demo enemies on title screen
@@ -2317,7 +2482,9 @@ function startGame(){
 })();
 
 updateHUD();
+renderBoard();
 
+// The ONE and only RAF loop — state changes flip flags, never restart this
 lastTime=performance.now();
 animId=requestAnimationFrame(loop);
 </script>
