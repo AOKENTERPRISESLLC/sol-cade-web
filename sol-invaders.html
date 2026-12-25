@@ -380,7 +380,7 @@
     gap:10px;
     margin-top:4px;
   }
-  @media(max-width:640px){
+  @media (max-width:640px), (pointer:coarse) {
     #mobile-controls { display:flex; }
     .ctrl-hint { display:none; }
   }
@@ -458,6 +458,47 @@
     padding:1px 0;
   }
   .board-row span:last-child { color:var(--sol-cyan); }
+  /* ── Fit-to-screen layout ─────────────────────────────────────────
+     --gw is the game width: never wider than the screen, never so tall that
+     the HUD/footer/controls (--chrome) get pushed off it. 600x500 = 1.2. */
+  :root { --vh:100vh; --chrome:100px; --side:0px; }
+  @supports (height:100dvh) { :root { --vh:100dvh; } }
+  :root { --gw:min(600px, 100vw - 2 * var(--side), (var(--vh) - var(--chrome)) * 1.2); }
+  #wrapper { height:var(--vh); }
+  #hud, #gameCanvas, #footer, #mobile-controls { width:var(--gw); }
+
+  /* Touch screens of any size (same query that shows #mobile-controls) */
+  @media (max-width:640px), (pointer:coarse) {
+    :root { --chrome:190px; }
+    /* Overlays use the whole screen and scroll; auto margins centre them
+       without cutting off the top. Never set display here — JS/.active own it. */
+    #overlay, #initials-overlay { position:fixed; justify-content:flex-start; overflow-y:auto; }
+    #overlay > *, #initials-overlay > * { flex-shrink:0; }
+    #overlay > :first-child, #initials-overlay > :first-child { margin-top:auto; }
+    #startBtn, #initials-overlay > :last-child { margin-bottom:auto; }
+  }
+
+  /* Touch + sideways: controls move beside the game. Must stay after the block above */
+  @media (pointer:coarse) and (orientation:landscape) {
+    :root { --chrome:100px; --side:clamp(136px, 24vw, 170px); }
+    #mobile-controls { height:0; padding:0; margin:0; }
+    .mob-btn { position:fixed; height:64px; padding:0; bottom:max(20px, 12vh); right:8px; width:calc(var(--side) - 16px); }
+    #mob-left, #mob-right { right:auto; left:8px; width:calc((var(--side) - 24px) / 2); }
+    #mob-right { left:calc((var(--side) - 24px) / 2 + 16px); }
+  }
+
+  /* Short touch screens: overlay content flows in rows so it fits */
+  @media (pointer:coarse) and (max-height:480px) {
+    #overlay, #initials-overlay {
+      flex-direction:row; flex-wrap:wrap; justify-content:center; align-content:flex-start;
+      gap:8px 16px; padding:12px 24px; line-height:1.4;
+    }
+    #overlay > :first-child, #initials-overlay > :first-child,
+    #startBtn, #initials-overlay > :last-child { margin-top:0; margin-bottom:0; }
+    .overlay-logo, .overlay-sub, .enemy-demo, .asteroid-demo, .brick-demo,
+    .initials-title, .initials-score, .initials-hint, .initials-mode-label, .paid-hint { flex-basis:100%; text-align:center; }
+    .enemy-demo, .asteroid-demo, .brick-demo, .initials-chars { margin:0; }
+  }
 </style>
 </head>
 <body>
@@ -926,6 +967,10 @@ try { leaderboard = JSON.parse(store.get('solInvadersBoard') || '[]'); } catch(e
 if(!Array.isArray(leaderboard)) leaderboard = [];
 
 let state='idle', paused=false;
+// Results stay up at least this long, so a player still firing can't skip them
+const RESULTS_LOCK_MS = 600;
+let resultsAt = -RESULTS_LOCK_MS;
+function canStart(){ return performance.now() - resultsAt >= RESULTS_LOCK_MS; }
 let score=0, lives=3, wave=1;
 let player, bullets, enemies, enemyBullets, barriers, particles;
 let enemyDir=1, enemySpeed=0.3;
@@ -1374,6 +1419,13 @@ function triggerShake(intensity, duration){
   shakeDur = duration;
 }
 
+// The one place a hi-score is written — the demo must never set a record
+function recordHiScore(){
+  if(attractMode || score <= hiScore) return;
+  hiScore = score;
+  store.set('solInvadersHi', hiScore);
+}
+
 function registerKill(){
   streakCount++;
   streakTimer = 1.2;
@@ -1449,6 +1501,8 @@ function startAttractMode(){
 function stopAttractMode(){
   attractMode = false;
   state = 'idle';
+  score = 0; lives = 3; wave = 1; // scrub demo numbers off the HUD
+  updateHUD();
   if(mysterySound){ mysterySound.stop(0); mysterySound=null; }
   document.getElementById('overlay').classList.remove('hidden');
   document.getElementById('overlay-result').style.display='none';
@@ -1540,6 +1594,7 @@ function update(dt){
       }
       if(e.y > H - 60){ gameOver(); return; }
     });
+    if(state!=='playing') return;
   }
 
   // Mystery ship
@@ -1552,7 +1607,6 @@ function update(dt){
       speed: 80+wave*8,
       pts: MYSTERY_PTS[Math.floor(Math.random()*MYSTERY_PTS.length)]
     };
-    mysterySound = SFX.ufo();
     mysteryTimer = 20+Math.random()*15;
   }
   if(mysteryShip){
@@ -1585,7 +1639,7 @@ function update(dt){
       if(!mysteryShip) return true;
       if(Math.abs(b.x-mysteryShip.x)<18 && segHit(b, mysteryShip.y-10, mysteryShip.y+10)){
         score += mysteryShip.pts;
-        if(score>hiScore){ hiScore=score; store.set('solInvadersHi',hiScore); }
+        recordHiScore();
         spawnScorePopup(mysteryShip.x, mysteryShip.y, mysteryShip.pts, C.yellow);
         spawnExplosion(mysteryShip.x, mysteryShip.y, C.yellow);
         triggerShake(4, 0.2);
@@ -1608,7 +1662,7 @@ function update(dt){
       if(Math.abs(b.x-e.x)<t.size && segHit(b, e.y-t.size, e.y+t.size)){
         e.dead=true;
         score += t.pts;
-        if(score>hiScore){ hiScore=score; store.set('solInvadersHi',hiScore); }
+        recordHiScore();
         spawnExplosion(e.x,e.y,t.color);
         spawnScorePopup(e.x, e.y, t.pts, t.color);
         SFX.enemyHit();
@@ -1673,7 +1727,7 @@ function update(dt){
         if(Math.abs(b.x - s.x) < 8 && segHit(b, s.y-8, s.y+8)){
           s.dead = true;
           score += s.pts;
-          if(score > hiScore){ hiScore = score; store.set('solInvadersHi', hiScore); }
+          recordHiScore();
           spawnScorePopup(s.x, s.y, s.pts, C.purple);
           spawnExplosion(s.x, s.y, C.purple);
           SFX.centipedeSegHit();
@@ -1705,7 +1759,7 @@ function update(dt){
     bullets = bullets.filter(b=>{
       if(chomper && Math.abs(b.x-chomper.x)<12 && segHit(b, chomper.y-12, chomper.y+12)){
         score += 200;
-        if(score>hiScore){ hiScore=score; store.set('solInvadersHi',hiScore); }
+        recordHiScore();
         spawnScorePopup(chomper.x, chomper.y, 200, C.yellow);
         spawnExplosion(chomper.x, chomper.y, C.yellow);
         SFX.ufoHit();
@@ -2253,6 +2307,7 @@ function drawSinistar(){
 }
 
 function gameOver(){
+  if(state!=='playing') return; // a landing row calls this once per alien — end the game once
   state='over';
   if(mysterySound){ mysterySound.stop(0); mysterySound=null; }
 
@@ -2284,6 +2339,8 @@ function gameOver(){
 }
 
 function showGameOver(){
+  resultsAt = performance.now();
+  document.getElementById('credit-label').textContent='CREDIT 0';
   document.getElementById('overlay-result').style.display='block';
   document.getElementById('overlay-score-val').textContent=score.toLocaleString();
   const hiEl=document.getElementById('overlay-hi-val');
@@ -2412,11 +2469,19 @@ function updateHUD(){
   }
 }
 
+// The mystery ship hum loops until stopped, so tie it to what the player can see
+function syncShipSound(){
+  const want = mysteryShip && state==='playing' && !paused && !document.hidden && SFX.isEnabled();
+  if(want){ if(!mysterySound) mysterySound = SFX.ufo() || null; }
+  else if(mysterySound){ mysterySound.stop(0); mysterySound = null; }
+}
+
 // ── Loop ───────────────────────────────────────────────────────────
 function loop(ts){
   const dt=Math.min((ts-lastTime)/1000,.05);
   lastTime=ts;
   update(dt);
+  syncShipSound();
   render();
   animId=requestAnimationFrame(loop);
 }
@@ -2426,9 +2491,12 @@ window.addEventListener('keydown',e=>{
   // Initials entry captures its own keys
   if(initialsActive){ handleInitialsKey(e); return; }
 
-  // Any key press during attract mode = stop it
+  const startKey = e.key===' ' || e.key==='Enter';
+
+  // During the demo: Space/Enter = insert coin, any other key just ends it
   if(attractMode){
-    stopAttractMode();
+    if(startKey && !e.repeat) startGame();
+    else stopAttractMode();
     attractTimer = 0;
     e.preventDefault();
     return;
@@ -2443,6 +2511,12 @@ window.addEventListener('keydown',e=>{
     if(state==='playing') paused=!paused;
   }
   if(e.key===' ') e.preventDefault();
+
+  // Title / results screen: Space or Enter starts (a held key doesn't count)
+  if(startKey && !document.getElementById('overlay').classList.contains('hidden')){
+    e.preventDefault();
+    if(!e.repeat && canStart()) startGame();
+  }
 });
 
 window.addEventListener('keyup',e=>{
@@ -2458,6 +2532,7 @@ window.addEventListener('blur', releaseAllInputs);
 document.addEventListener('visibilitychange', ()=>{
   releaseAllInputs();
   if(document.hidden && state==='playing' && !attractMode) paused=true;
+  syncShipSound(); // the frame loop stops in a hidden tab, so do it here too
 });
 
 // Mouse/touch also resets attract timer and stops attract mode
@@ -2485,11 +2560,12 @@ bindHold('mob-right', v=>mobileRight=v);
 bindHold('mob-fire',  v=>mobileFire=v);
 
 // ── Start ──────────────────────────────────────────────────────────
-document.getElementById('startBtn').addEventListener('click',startGame);
+document.getElementById('startBtn').addEventListener('click',()=>{ if(canStart()) startGame(); });
 
 function startGame(){
   if(attractMode) stopAttractMode();
   attractTimer = 0;
+  releaseAllInputs(); // a key let go during initials entry used to stay stuck on
   SFX.coinInsert();
   initGame();
   state='playing';

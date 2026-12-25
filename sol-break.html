@@ -260,7 +260,7 @@
     gap:10px;
     margin-top:4px;
   }
-  @media(max-width:640px){
+  @media (max-width:640px), (pointer:coarse) {
     #mobile-controls { display:flex; }
     .ctrl-hint { display:none; }
   }
@@ -387,6 +387,47 @@
     padding:1px 0;
   }
   .board-row span:last-child { color:var(--sol-cyan); }
+  /* ── Fit-to-screen layout ─────────────────────────────────────────
+     --gw is the game width: never wider than the screen, never so tall that
+     the HUD/footer/controls (--chrome) get pushed off it. 600x500 = 1.2. */
+  :root { --vh:100vh; --chrome:100px; --side:0px; }
+  @supports (height:100dvh) { :root { --vh:100dvh; } }
+  :root { --gw:min(600px, 100vw - 2 * var(--side), (var(--vh) - var(--chrome)) * 1.2); }
+  #wrapper { height:var(--vh); }
+  #hud, #gameCanvas, #footer, #mobile-controls { width:var(--gw); }
+
+  /* Touch screens of any size (same query that shows #mobile-controls) */
+  @media (max-width:640px), (pointer:coarse) {
+    :root { --chrome:190px; }
+    /* Overlays use the whole screen and scroll; auto margins centre them
+       without cutting off the top. Never set display here — JS/.active own it. */
+    #overlay, #initials-overlay { position:fixed; justify-content:flex-start; overflow-y:auto; }
+    #overlay > *, #initials-overlay > * { flex-shrink:0; }
+    #overlay > :first-child, #initials-overlay > :first-child { margin-top:auto; }
+    #startBtn, #initials-overlay > :last-child { margin-bottom:auto; }
+  }
+
+  /* Touch + sideways: controls move beside the game. Must stay after the block above */
+  @media (pointer:coarse) and (orientation:landscape) {
+    :root { --chrome:100px; --side:clamp(136px, 24vw, 170px); }
+    #mobile-controls { height:0; padding:0; margin:0; }
+    .mob-btn { position:fixed; height:64px; padding:0; bottom:max(20px, 12vh); right:8px; width:calc(var(--side) - 16px); }
+    #mob-left, #mob-right { right:auto; left:8px; width:calc((var(--side) - 24px) / 2); }
+    #mob-right { left:calc((var(--side) - 24px) / 2 + 16px); }
+  }
+
+  /* Short touch screens: overlay content flows in rows so it fits */
+  @media (pointer:coarse) and (max-height:480px) {
+    #overlay, #initials-overlay {
+      flex-direction:row; flex-wrap:wrap; justify-content:center; align-content:flex-start;
+      gap:8px 16px; padding:12px 24px; line-height:1.4;
+    }
+    #overlay > :first-child, #initials-overlay > :first-child,
+    #startBtn, #initials-overlay > :last-child { margin-top:0; margin-bottom:0; }
+    .overlay-logo, .overlay-sub, .enemy-demo, .asteroid-demo, .brick-demo,
+    .initials-title, .initials-score, .initials-hint, .initials-mode-label, .paid-hint { flex-basis:100%; text-align:center; }
+    .enemy-demo, .asteroid-demo, .brick-demo, .initials-chars { margin:0; }
+  }
 </style>
 </head>
 <body>
@@ -717,6 +758,12 @@ const store = {
 let hiScore = parseInt(store.get('solBreakHi')) || 0;
 let prevHi = hiScore; // what the record was when this run started
 let state = 'idle', paused = false;
+// Same query as the CSS that shows the touch buttons
+const touchUI = matchMedia('(max-width:640px), (pointer:coarse)');
+// Results stay up at least this long, so a player still firing can't skip them
+const RESULTS_LOCK_MS = 600;
+let resultsAt = -RESULTS_LOCK_MS;
+function canStart(){ return performance.now() - resultsAt >= RESULTS_LOCK_MS; }
 let score = 0, lives = 3, level = 1;
 let paddle, ball, bricks, particles, ballTrail;
 let balls = []; // multi-ball support
@@ -1274,7 +1321,7 @@ function drawGame(){
     ctx.fillStyle = C.cyan;
     ctx.textAlign = 'center';
     ctx.globalAlpha = 0.5 + Math.sin(Date.now()*0.005)*0.5;
-    ctx.fillText('PRESS SPACE TO LAUNCH', W/2, PADDLE_Y + 36);
+    ctx.fillText(touchUI.matches ? 'TAP LAUNCH' : 'PRESS SPACE TO LAUNCH', W/2, PADDLE_Y + 36);
     ctx.globalAlpha = 1;
   }
 
@@ -1335,6 +1382,7 @@ function gameOver(){
 }
 
 function showGameOver(){
+  resultsAt = performance.now();
   const overlay = document.getElementById('overlay');
   overlay.classList.remove('hidden');
   const result = document.getElementById('overlay-result');
@@ -1494,7 +1542,7 @@ document.addEventListener('keydown', e => {
     // Space/Enter = insert coin; anything else just dismisses the demo
     if(e.code === 'Space' || e.code === 'Enter'){
       e.preventDefault();
-      startGame();
+      if(!e.repeat) startGame();
     } else {
       exitAttract();
     }
@@ -1503,8 +1551,9 @@ document.addEventListener('keydown', e => {
 
   if(e.code === 'Space'){
     e.preventDefault();
+    if(e.repeat) return; // a held key neither starts nor launches
     if(state === 'playing' && ballStuck) launchBall();
-    else if(state === 'idle' || state === 'gameover') startGame();
+    else if((state === 'idle' || state === 'gameover') && canStart()) startGame();
   }
   if(e.code === 'KeyP' && state === 'playing' && !attractMode){
     paused = !paused;
@@ -1534,6 +1583,7 @@ canvas.addEventListener('pointerdown', () => {
 
 // Start button
 document.getElementById('startBtn').addEventListener('click', () => {
+  if(!canStart()) return;
   if(attractMode){
     attractMode = false;
   }

@@ -373,7 +373,7 @@
     gap:10px;
     margin-top:4px;
   }
-  @media(max-width:640px){
+  @media (max-width:640px), (pointer:coarse) {
     #mobile-controls { display:flex; }
     .ctrl-hint { display:none; }
   }
@@ -405,6 +405,8 @@
     font-size:13px;
     letter-spacing:.1em;
   }
+
+  #mob-hyper { color:var(--sol-pink); font-size:13px; letter-spacing:.1em; }
 
   #sound-toggle {
     position:fixed;
@@ -458,6 +460,54 @@
     padding:1px 0;
   }
   .board-row span:last-child { color:var(--sol-cyan); }
+  /* ── Fit-to-screen layout ─────────────────────────────────────────
+     --gw is the game width: never wider than the screen, never so tall that
+     the HUD/footer/controls (--chrome) get pushed off it. 600x500 = 1.2. */
+  :root { --vh:100vh; --chrome:100px; --side:0px; }
+  @supports (height:100dvh) { :root { --vh:100dvh; } }
+  :root { --gw:min(600px, 100vw - 2 * var(--side), (var(--vh) - var(--chrome)) * 1.2); }
+  #wrapper { height:var(--vh); }
+  #hud, #gameCanvas, #footer, #mobile-controls { width:var(--gw); }
+
+  /* Touch screens of any size (same query that shows #mobile-controls) */
+  @media (max-width:640px), (pointer:coarse) {
+    :root { --chrome:190px; }
+    /* Overlays use the whole screen and scroll; auto margins centre them
+       without cutting off the top. Never set display here — JS/.active own it. */
+    #overlay, #initials-overlay { position:fixed; justify-content:flex-start; overflow-y:auto; }
+    #overlay > *, #initials-overlay > * { flex-shrink:0; }
+    #overlay > :first-child, #initials-overlay > :first-child { margin-top:auto; }
+    #startBtn, #initials-overlay > :last-child { margin-bottom:auto; }
+    /* five buttons across a phone */
+    #mobile-controls { gap:6px; padding:10px 8px; }
+    .mob-btn { min-width:0; }
+    #mob-thrust, #mob-hyper, #mob-fire { font-size:10px; letter-spacing:0; }
+  }
+
+  /* Touch + sideways: controls move beside the game. Must stay after the block above */
+  @media (pointer:coarse) and (orientation:landscape) {
+    :root { --chrome:100px; --side:clamp(136px, 24vw, 170px); }
+    #mobile-controls { height:0; padding:0; margin:0; }
+    .mob-btn { position:fixed; height:64px; padding:0; bottom:max(20px, 12vh); right:8px; width:calc(var(--side) - 16px); }
+    #mob-left, #mob-right { right:auto; left:8px; width:calc((var(--side) - 24px) / 2); }
+    #mob-right { left:calc((var(--side) - 24px) / 2 + 16px); }
+    #mob-thrust, #mob-hyper, #mob-fire { font-size:13px; letter-spacing:.1em; }
+    #mob-thrust { bottom:calc(max(20px, 12vh) + 74px); }
+    #mob-hyper  { bottom:calc(max(20px, 12vh) + 148px); }
+  }
+
+  /* Short touch screens: overlay content flows in rows so it fits */
+  @media (pointer:coarse) and (max-height:480px) {
+    #overlay, #initials-overlay {
+      flex-direction:row; flex-wrap:wrap; justify-content:center; align-content:flex-start;
+      gap:8px 16px; padding:12px 24px; line-height:1.4;
+    }
+    #overlay > :first-child, #initials-overlay > :first-child,
+    #startBtn, #initials-overlay > :last-child { margin-top:0; margin-bottom:0; }
+    .overlay-logo, .overlay-sub, .enemy-demo, .asteroid-demo, .brick-demo,
+    .initials-title, .initials-score, .initials-hint, .initials-mode-label, .paid-hint { flex-basis:100%; text-align:center; }
+    .enemy-demo, .asteroid-demo, .brick-demo, .initials-chars { margin:0; }
+  }
 </style>
 </head>
 <body>
@@ -497,7 +547,8 @@
         <span style="color:var(--sol-cyan)">&larr; &rarr;</span> Rotate &nbsp;
         <span style="color:var(--sol-green)">&uarr;</span> Thrust &nbsp;
         <span style="color:var(--sol-purple)">SPACE</span> Fire &nbsp;
-        <span style="color:var(--sol-pink)">H</span> Hyperspace
+        <span style="color:var(--sol-pink)">H</span> Hyperspace &nbsp;
+        <span style="color:var(--text-dim)">P</span> Pause
       </div>
     </div>
 
@@ -522,7 +573,7 @@
 
   <div id="footer">
     <div class="ctrl-hint">
-      <span>&larr; &rarr;</span> ROTATE &nbsp; <span style="color:var(--sol-green)">&uarr;</span> THRUST &nbsp; <span>SPACE</span> FIRE &nbsp; <span style="color:var(--sol-pink)">H</span> HYPER
+      <span>&larr; &rarr;</span> ROTATE &nbsp; <span style="color:var(--sol-green)">&uarr;</span> THRUST &nbsp; <span>SPACE</span> FIRE &nbsp; <span style="color:var(--sol-pink)">H</span> HYPER &nbsp; <span style="color:var(--text-dim)">P</span> PAUSE
     </div>
     <div id="credit-label">CREDIT 0</div>
     <div id="wave-label">WAVE <em id="wave-num">&mdash;</em></div>
@@ -535,6 +586,7 @@
   <div id="mobile-controls">
     <button class="mob-btn" id="mob-left">&#9664;</button>
     <button class="mob-btn" id="mob-thrust">THRUST</button>
+    <button class="mob-btn" id="mob-hyper">HYPER</button>
     <button class="mob-btn" id="mob-fire">FIRE</button>
     <button class="mob-btn" id="mob-right">&#9654;</button>
   </div>
@@ -884,6 +936,11 @@ const SFX = (function(){
 
   // State
   let gameState = 'title'; // title, playing, dying, gameover, initials, attract
+  let paused = false;
+  // Results stay up at least this long, so a player still firing can't skip them
+  const RESULTS_LOCK_MS = 600;
+  let resultsAt = -RESULTS_LOCK_MS;
+  function canStart(){ return performance.now() - resultsAt >= RESULTS_LOCK_MS; }
   let score = 0;
   let lives = 3;
   let wave = 1;
@@ -1365,7 +1422,6 @@ const SFX = (function(){
       zigTimer: rnd(40, 90),
       fireTimer: size === 'small' ? 70 : 100
     };
-    saucerSound = SFX.saucerSiren(size);
   }
 
   function removeSaucer(killed){
@@ -1373,6 +1429,14 @@ const SFX = (function(){
     if(killed && saucer) spawnDebris(saucer.x, saucer.y, saucer.size==='small' ? '#FF6FD8' : '#FFD700', 12);
     saucer = null;
     saucerTimer = rnd(500, 900); // 60Hz-equivalent frames until the next visit
+  }
+
+  // The siren loops until stopped, so tie it to what the player can see
+  function syncSaucerSound(){
+    const live = gameState === 'playing' || gameState === 'dying' || gameState === 'gameover';
+    if(saucer && live && !paused && !document.hidden && SFX.isEnabled()){
+      if(!saucerSound) saucerSound = SFX.saucerSiren(saucer.size);
+    } else if(saucerSound){ saucerSound.stop(); saucerSound = null; }
   }
 
   function fireSaucerBullet(){
@@ -1683,6 +1747,8 @@ const SFX = (function(){
     overlay.classList.add('hidden');
     overlayResult.style.display = 'none';
     gameState = 'playing';
+    paused = false;
+    document.getElementById('credit-label').textContent = 'CREDIT 1';
     score = 0;
     lives = 3;
     wave = 1;
@@ -1710,6 +1776,8 @@ const SFX = (function(){
 
   function showGameOver(){
     gameState = 'title';
+    resultsAt = performance.now();
+    document.getElementById('credit-label').textContent = 'CREDIT 0';
     overlay.classList.remove('hidden');
     overlayResult.style.display = 'flex';
     overlayScoreVal.textContent = score;
@@ -1770,7 +1838,7 @@ const SFX = (function(){
     if(gameState === 'title' || gameState === 'attract'){
       if(e.code === 'Space' || e.code === 'Enter'){
         e.preventDefault();
-        startGame();
+        if(!e.repeat && canStart()) startGame(); // a held fire key doesn't count
       } else if(gameState === 'attract'){
         exitAttract();
       }
@@ -1782,6 +1850,9 @@ const SFX = (function(){
       else if(e.code === 'ArrowRight') initialsNext();
       else if(e.code === 'ArrowLeft') initialsPrev();
       else if(e.code === 'Enter') confirmInitials();
+    }
+    if(e.code === 'KeyP' && !e.repeat && (gameState === 'playing' || gameState === 'dying')){
+      paused = !paused;
     }
     // Prevent scroll
     if(['ArrowUp','ArrowDown','ArrowLeft','ArrowRight','Space'].includes(e.code)){
@@ -1805,7 +1876,14 @@ const SFX = (function(){
     for(const k in keys) keys[k] = false;
   }
   window.addEventListener('blur', releaseAllInputs);
-  document.addEventListener('visibilitychange', releaseAllInputs);
+  document.addEventListener('visibilitychange', ()=>{
+    releaseAllInputs();
+    if(document.hidden && (gameState === 'playing' || gameState === 'dying')) paused = true;
+    syncSaucerSound(); // the frame loop stops in a hidden tab, so do it here too
+  });
+
+  // Tap-to-resume — phones have no P key
+  canvas.addEventListener('pointerdown', ()=>{ paused = false; });
 
   // Mobile controls
   const mobLeft = document.getElementById('mob-left');
@@ -1829,7 +1907,17 @@ const SFX = (function(){
   mobThrust.addEventListener('touchend', mobEnd('ArrowUp'));
   mobThrust.addEventListener('touchcancel', mobEnd('ArrowUp'));
 
+  // One jump per press — holding it must not keep re-rolling the 10% death
+  document.getElementById('mob-hyper').addEventListener('touchstart', e=>{
+    e.preventDefault();
+    if(gameState === 'playing' && !paused && ship && hyperCooldown <= 0){
+      hyperspace();
+      hyperCooldown = 30;
+    }
+  });
+
   startBtn.addEventListener('click', ()=>{
+    if(!canStart()) return;
     if(gameState === 'title' || gameState === 'attract'){
       overlay.classList.remove('hidden');
       startGame();
@@ -1862,6 +1950,7 @@ const SFX = (function(){
   }
 
   function update(F){
+    if(paused) return;
     if(gameState === 'playing'){
       // Input processing
       if(keys['ArrowLeft']) ship && (ship.angle -= SHIP_ROTATE_SPEED * F);
@@ -2025,6 +2114,20 @@ const SFX = (function(){
       ctx.fillText('FINAL SCORE: ' + score, W/2, H/2 + 20);
       ctx.restore();
     }
+
+    if(paused){
+      ctx.save();
+      ctx.fillStyle = 'rgba(6,6,13,.7)';
+      ctx.fillRect(0, 0, W, H);
+      ctx.textAlign = 'center';
+      ctx.font = '900 28px Orbitron, monospace';
+      ctx.fillStyle = '#00C2FF';
+      ctx.fillText('PAUSED', W/2, H/2);
+      ctx.font = '12px Share Tech Mono, monospace';
+      ctx.fillStyle = 'rgba(200,200,255,.4)';
+      ctx.fillText('P OR TAP TO RESUME', W/2, H/2 + 32);
+      ctx.restore();
+    }
   }
 
   // Frame-factor loop: F = 1.0 at 60Hz, 0.5 at 120Hz — the sim runs the same
@@ -2035,6 +2138,7 @@ const SFX = (function(){
     const F = Math.max(0, Math.min((ts - lastTs) / (1000/60), 3));
     lastTs = ts;
     update(F);
+    syncSaucerSound();
     draw();
     requestAnimationFrame(loop);
   }
