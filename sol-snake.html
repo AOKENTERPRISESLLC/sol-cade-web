@@ -6,7 +6,7 @@
 <title>SOL Snake — SOL-Cade</title>
 <style>
   :root {
-    --purple:#9945FF; --green:#14F195; --cyan:#00C2FF; --pink:#FF6FD8;
+    --purple:#9945FF; --green:#19FB9B; --cyan:#00C2FF; --pink:#FF6FD8;
     --dark:#06060D; --panel:#0F0F1E; --border:#1E1E38; --text:#E0E0FF; --dim:#9A9AC4;
     --mono: ui-monospace, Menlo, Consolas, monospace;
   }
@@ -42,10 +42,11 @@
   .card.show { display:flex; }
   .box {
     width:min(400px, 100%); max-height:100%; overflow:auto; text-align:center; padding:24px 22px;
-    background:var(--panel); border:1px solid var(--border); border-radius:12px;
+    background:linear-gradient(160deg,#1A1036,#0B0B1A 60%,#0B1F1E); border:1px solid #4A2E86; border-radius:12px;
   }
   h1 { font-size:36px; letter-spacing:.03em; line-height:1.1; }
-  h1 b { color:var(--green); }
+  h1 { background:linear-gradient(90deg,var(--purple),#5497D5,var(--green)); -webkit-background-clip:text; background-clip:text; color:transparent; }
+  h1 b { font-weight:inherit; }
   h2 { font-size:24px; }
   .box p { margin-top:12px; font-size:15px; line-height:1.5; }
   .how { color:var(--dim); font-size:13px !important; }
@@ -431,8 +432,11 @@ const Sim = ((Math) => {
   const $ = id => document.getElementById(id);
   const canvas = $('game'), ctx = canvas.getContext('2d');
   const TAU = Math.PI*2, R = Sim.CONFIG.ARENA_R;
-  const COLORS = ['#14F195','#9945FF','#00C2FF','#FF6FD8','#FF8C00','#5B7CFF','#FF4466','#FFD700'];
-  const colorOf = s => s.id === 0 ? COLORS[0] : COLORS[1 + (s.id-1) % (COLORS.length-1)];
+  // Solana purple and green, plus the shades its logo fades through. Only you have a green head.
+  const SKINS = [['#19FB9B','#19FB9B'], ['#9945FF','#9945FF'], ['#5497D5','#5497D5'], ['#9945FF','#19FB9B'],
+    ['#C9A6FF','#9945FF'], ['#43B4CA','#8752F3'], ['#6A2FC4','#5497D5'], ['#43B4CA','#43B4CA']];
+  const skinOf = s => s.id === 0 ? 0 : 1 + (s.id-1) % (SKINS.length-1);
+  const colorOf = s => SKINS[skinOf(s)][0];
 
   // Saved best can never take the game down (private mode, blocked storage)
   const store = {
@@ -546,7 +550,7 @@ const Sim = ((Math) => {
   function setState(s){ state = s; document.body.classList.toggle('playing', s === 'play'); }
   function start(){
     if(state === 'play' || (state === 'dead' && performance.now() - deadAt < 600)) return;
-    letGo(); world = Sim.createWorld(seed()); acc = 0; last = 0;
+    letGo(); world = Sim.createWorld(seed()); acc = 0; last = 0; pops.length = 0; look.fill(0); girth.fill(0);
     if(document.activeElement) document.activeElement.blur();
     show(null); setState('play');
   }
@@ -567,50 +571,127 @@ const Sim = ((Math) => {
   $('resumeBtn').addEventListener('click', resume);
 
   // ── Drawing ───────────────────────────────────────────────
-  function coinSprite(fill, ring){
-    const c = document.createElement('canvas'); c.width = c.height = 64;
-    const g = c.getContext('2d');
-    const glow = g.createRadialGradient(32,32,12,32,32,32);
-    glow.addColorStop(0, ring); glow.addColorStop(1, 'rgba(0,0,0,0)');
-    g.globalAlpha = .45; g.fillStyle = glow; g.fillRect(0,0,64,64); g.globalAlpha = 1;
-    g.fillStyle = fill; g.beginPath(); g.arc(32,32,18,0,TAU); g.fill();
-    g.strokeStyle = ring; g.lineWidth = 4; g.beginPath(); g.arc(32,32,16,0,TAU); g.stroke();
-    g.fillStyle = ring; g.beginPath(); g.arc(32,32,5,0,TAU); g.fill();
-    return c;
+  // Everything shiny is painted once up front, then stamped, so the glow costs little per frame
+  function sprite(w, h, paint){
+    const c = document.createElement('canvas'); c.width = w; c.height = h; paint(c.getContext('2d')); return c;
   }
-  const COIN = coinSprite('#14F195', '#7A2BE0'), BAGCOIN = coinSprite('#FFD700', '#FF8C00');
+  function mix(a, b, t){
+    const n = c => [1,3,5].map(i => parseInt(c.slice(i,i+2),16)), p = n(a), q = n(b);
+    return 'rgb(' + p.map((v,i) => Math.round(v+(q[i]-v)*t)).join(',') + ')';
+  }
+  const ball = (col, lit) => sprite(128, 128, g => {      // ball fills the sprite, light from the top left
+    const a = g.createRadialGradient(46,38,4,64,64,63);
+    a.addColorStop(0, mix(col,'#FFFFFF', lit ? .8 : .55)); a.addColorStop(.38, mix(col,'#FFFFFF', lit ? .3 : .06));
+    a.addColorStop(.75, mix(col,'#06060D', lit ? .05 : .28)); a.addColorStop(1, mix(col,'#06060D', lit ? .35 : .68));
+    g.fillStyle = a; g.beginPath(); g.arc(64,64,63,0,TAU); g.fill();
+    g.translate(45,33); g.rotate(-.6); g.scale(1,.55);
+    const h = g.createRadialGradient(0,0,0,0,0,19);
+    h.addColorStop(0,'rgba(255,255,255,.95)'); h.addColorStop(1,'rgba(255,255,255,0)');
+    g.fillStyle = h; g.beginPath(); g.arc(0,0,19,0,TAU); g.fill();
+  });
+  const BALLS = SKINS.map(k => [false,true].map(lit => k.map(c => ball(c, lit))));
+  const EYE = sprite(64, 64, g => {
+    const a = g.createRadialGradient(24,20,3,32,32,31);
+    a.addColorStop(0,'#FFFFFF'); a.addColorStop(.7,'#ECE6FF'); a.addColorStop(1,'#8E7FC0');
+    g.fillStyle = a; g.beginPath(); g.arc(32,32,31,0,TAU); g.fill();
+  });
+  const coinSprite = (glow, rim, face) => sprite(128, 128, g => {   // coin edge is at 36 of 64
+    const a = g.createRadialGradient(64,64,24,64,64,64);
+    a.addColorStop(0, glow+'E6'); a.addColorStop(.4, glow+'66'); a.addColorStop(1, glow+'00');
+    g.fillStyle = a; g.fillRect(0,0,128,128);
+    const r = g.createLinearGradient(36,36,92,92); r.addColorStop(0, rim[0]); r.addColorStop(1, rim[1]);
+    g.fillStyle = r; g.beginPath(); g.arc(64,64,36,0,TAU); g.fill();
+    g.fillStyle = face; g.beginPath(); g.arc(64,64,27,0,TAU); g.fill();
+    g.strokeStyle = r; g.lineWidth = 6; g.beginPath(); g.arc(64,64,15,0,TAU); g.stroke();
+    g.fillStyle = r; g.beginPath(); g.arc(64,64,6,0,TAU); g.fill();
+    g.strokeStyle = 'rgba(255,255,255,.85)'; g.lineWidth = 4; g.lineCap = 'round';
+    g.beginPath(); g.arc(64,64,31.5,Math.PI*1.08,Math.PI*1.45); g.stroke();
+  });
+  const COIN = coinSprite('#19FB9B', ['#8CFFD0','#12B873'], '#5A22B8');
+  const BAGCOIN = coinSprite('#C9A6FF', ['#FFFFFF','#C9A6FF'], '#7A2BE0');   // spilled from a burst bag
+
+  // Floor: soft purple and green light under dark scales
+  const FLOOR = sprite(512, 512, g => {
+    g.fillStyle = '#080612'; g.fillRect(0,0,512,512);
+    for(const [x,y,r,c] of [[150,170,270,'#9945FF4A'],[380,330,250,'#19FB9B26'],[350,110,190,'#5497D52A'],[140,410,200,'#8752F338']]){
+      const a = g.createRadialGradient(x,y,0,x,y,r); a.addColorStop(0,c); a.addColorStop(1,c.slice(0,7)+'00');
+      g.fillStyle = a; g.fillRect(0,0,512,512);
+    }
+  });
+  const HEX_W = 72, HEX_H = 126, TILE = 2;
+  const scales = ctx.createPattern(sprite(HEX_W*3*TILE, HEX_H*2*TILE, g => {
+    g.scale(TILE, TILE);
+    const hex = (x, y, tone) => {
+      const w = HEX_W/2-.8, h = HEX_H/3-.9;
+      g.beginPath(); g.moveTo(x,y-h); g.lineTo(x+w,y-h/2); g.lineTo(x+w,y+h/2); g.lineTo(x,y+h); g.lineTo(x-w,y+h/2); g.lineTo(x-w,y-h/2); g.closePath();
+      const a = g.createLinearGradient(x-w,y-h,x+w,y+h);
+      a.addColorStop(0,'rgba(201,166,255,'+(.05+tone)+')'); a.addColorStop(.5,'rgba(153,69,255,.02)'); a.addColorStop(1,'rgba(0,0,0,.26)');
+      g.fillStyle = a; g.fill(); g.strokeStyle = 'rgba(4,3,12,.4)'; g.lineWidth = 1.5; g.stroke();
+    };
+    for(let j = 0; j <= 4; j++) for(let i = 0; i <= 3; i++)      // edge tiles repeat, so the tones must too
+      hex((i+(j%2 ? .5 : 0))*HEX_W, j*HEX_H/2, ((i%3)*2+(j%4)*3)%5*.016);
+    for(let j = 1; j <= 3; j += 2) hex(-HEX_W/2, j*HEX_H/2, (4+j*3)%5*.016);
+  }), 'repeat');
+  scales.setTransform(new DOMMatrix().scale(1/TILE));
+
+  const look = world.snakes.map(() => 0);           // where each snake's eyes point, eased
+  const girth = world.snakes.map(() => 0);          // eased size, so the balls don't jump when a snake eats
+  const pops = [];                                  // little bursts where you ate
 
   function drawSnake(s, f, x0, y0, x1, y1){
-    const r = Sim.radius(s.bag), hx = s.px+(s.x-s.px)*f, hy = s.py+(s.y-s.py)*f, col = colorOf(s);
+    const r = Sim.radius(s.bag), hx = s.px+(s.x-s.px)*f, hy = s.py+(s.y-s.py)*f;
     let seen = hx > x0-60 && hx < x1+60 && hy > y0-60 && hy < y1+60;
     for(let i = 0; !seen && i < s.n; i += 4){
       const x = Sim.ptX(s,i), y = Sim.ptY(s,i);
       seen = x > x0-60 && x < x1+60 && y > y0-60 && y < y1+60;
     }
     if(!seen) return;
-    ctx.beginPath(); ctx.moveTo(hx, hy);
-    for(let i = 0; i < s.n-1; i++) ctx.lineTo(Sim.ptX(s,i), Sim.ptY(s,i));
+    const body = new Path2D(); body.moveTo(hx, hy);
+    for(let i = 0; i < s.n-1; i++) body.lineTo(Sim.ptX(s,i), Sim.ptY(s,i));
     if(s.n > 1){                                     // slide the tail tip so it doesn't hop
       const t = Math.min(1, Math.hypot(hx-Sim.ptX(s,0), hy-Sim.ptY(s,0))/Sim.CONFIG.SPACING);
       const ax = Sim.ptX(s,s.n-1), ay = Sim.ptY(s,s.n-1), bx = Sim.ptX(s,s.n-2), by = Sim.ptY(s,s.n-2);
-      ctx.lineTo(ax+(bx-ax)*t, ay+(by-ay)*t);
-    } else ctx.lineTo(Sim.ptX(s,0), Sim.ptY(s,0));
+      body.lineTo(ax+(bx-ax)*t, ay+(by-ay)*t);
+    } else body.lineTo(Sim.ptX(s,0), Sim.ptY(s,0));
     ctx.lineCap = ctx.lineJoin = 'round';
-    ctx.strokeStyle = col;
-    ctx.globalAlpha = s.boosting ? .4 : .16; ctx.lineWidth = r*2 + 14; ctx.stroke();
-    ctx.globalAlpha = 1; ctx.lineWidth = r*2; ctx.stroke();
-    ctx.globalAlpha = .28; ctx.strokeStyle = '#FFFFFF'; ctx.lineWidth = r*.6; ctx.stroke();
+    ctx.save(); ctx.translate(r*.35, r*.6);         // shadow on the floor
+    ctx.strokeStyle = 'rgba(0,0,0,.42)'; ctx.lineWidth = r*1.8; ctx.stroke(body); ctx.restore();
+    ctx.strokeStyle = colorOf(s);
+    if(s.boosting){
+      ctx.globalAlpha = .16; ctx.lineWidth = r*2+44; ctx.stroke(body);
+      ctx.globalAlpha = .34; ctx.lineWidth = r*2+22; ctx.stroke(body);
+    } else { ctx.globalAlpha = .14; ctx.lineWidth = r*2+14; ctx.stroke(body); }
     ctx.globalAlpha = 1;
-    ctx.fillStyle = col; ctx.beginPath(); ctx.arc(hx,hy,r*1.08,0,TAU); ctx.fill();
-    const cx = Math.cos(s.heading), cy = Math.sin(s.heading);
+
+    // Balls sit at fixed distances behind the head, so they glide instead of hopping point to point
+    const SP = Sim.CONFIG.SPACING, set = BALLS[skinOf(s)][s.boosting ? 1 : 0], gap = (girth[s.id] || r)*.62;
+    const t0 = Math.hypot(hx-Sim.ptX(s,0), hy-Sim.ptY(s,0)), len = (s.n-1)*SP;
+    for(let k = Math.floor(len/gap); k > 0; k--){
+      const d = k*gap;
+      let x, y;
+      if(d <= t0){ const t = d/t0; x = hx+(Sim.ptX(s,0)-hx)*t; y = hy+(Sim.ptY(s,0)-hy)*t; }
+      else {
+        const q = (d-t0)/SP, i = Math.min(s.n-1, q|0), j = Math.min(s.n-1, i+1), t = q-(q|0);
+        const ax = Sim.ptX(s,i), ay = Sim.ptY(s,i);
+        x = ax+(Sim.ptX(s,j)-ax)*t; y = ay+(Sim.ptY(s,j)-ay)*t;
+      }
+      if(x < x0-30 || x > x1+30 || y < y0-30 || y > y1+30) continue;
+      const b = r*(.6+.4*Math.min(1, (len-d)/(r*2.5)));   // slimmer at the tail
+      ctx.drawImage(set[(k/3|0)%2], x-b, y-b, b*2, b*2);
+    }
+    const hr = r*1.14; ctx.drawImage(set[0], hx-hr, hy-hr, hr*2, hr*2);
+
+    const cx = Math.cos(s.heading), cy = Math.sin(s.heading), e = r*.5, a = s.heading+look[s.id];
     for(const side of [-1,1]){
-      const ex = hx + cx*r*.45 - cy*r*.48*side, ey = hy + cy*r*.45 + cx*r*.48*side;
-      ctx.fillStyle = '#FFFFFF'; ctx.beginPath(); ctx.arc(ex,ey,r*.34,0,TAU); ctx.fill();
-      ctx.fillStyle = '#06060D'; ctx.beginPath(); ctx.arc(ex+cx*r*.13, ey+cy*r*.13, r*.18,0,TAU); ctx.fill();
+      const ex = hx + cx*r*.5 - cy*r*.58*side, ey = hy + cy*r*.5 + cx*r*.58*side;
+      ctx.drawImage(EYE, ex-e, ey-e, e*2, e*2);
+      const qx = ex+Math.cos(a)*e*.4, qy = ey+Math.sin(a)*e*.4;
+      ctx.fillStyle = '#0A0618'; ctx.beginPath(); ctx.arc(qx,qy,e*.52,0,TAU); ctx.fill();
+      ctx.fillStyle = '#FFFFFF'; ctx.beginPath(); ctx.arc(qx-e*.16,qy-e*.18,e*.16,0,TAU); ctx.fill();
     }
     if(s.id){
-      ctx.fillStyle = 'rgba(224,224,255,.8)'; ctx.font = '600 20px ui-monospace, Menlo, monospace';
-      ctx.textAlign = 'center'; ctx.fillText(s.name + ' ' + s.bag, hx, hy - r - 16);
+      ctx.fillStyle = 'rgba(224,224,255,.85)'; ctx.font = '600 20px ui-monospace, Menlo, monospace';
+      ctx.textAlign = 'center'; ctx.fillText(s.name + ' ' + s.bag, hx, hy - r - 18);
     }
   }
 
@@ -625,28 +706,31 @@ const Sim = ((Math) => {
     const z = Math.max(W,H)/view, x0 = camX-W/2/z, y0 = camY-H/2/z, x1 = camX+W/2/z, y1 = camY+H/2/z;
 
     ctx.setTransform(dpr,0,0,dpr,0,0);
-    ctx.fillStyle = '#12030C'; ctx.fillRect(0,0,W,H);
+    ctx.fillStyle = '#030208'; ctx.fillRect(0,0,W,H);
     ctx.setTransform(z*dpr,0,0,z*dpr,(W/2-camX*z)*dpr,(H/2-camY*z)*dpr);
-    ctx.fillStyle = '#080812'; ctx.beginPath(); ctx.arc(0,0,R,0,TAU); ctx.fill();
-    ctx.strokeStyle = 'rgba(90,90,150,.17)'; ctx.lineWidth = 1.5; ctx.beginPath();
-    for(let x = Math.ceil(Math.max(x0,-R)/90)*90; x <= Math.min(x1,R); x += 90){
-      const h = Math.sqrt(Math.max(0,R*R-x*x)); ctx.moveTo(x,Math.max(y0,-h)); ctx.lineTo(x,Math.max(Math.max(y0,-h),Math.min(y1,h)));
-    }
-    for(let y = Math.ceil(Math.max(y0,-R)/90)*90; y <= Math.min(y1,R); y += 90){
-      const h = Math.sqrt(Math.max(0,R*R-y*y)); ctx.moveTo(Math.max(x0,-h),y); ctx.lineTo(Math.max(Math.max(x0,-h),Math.min(x1,h)),y);
-    }
-    ctx.stroke();
-    ctx.strokeStyle = 'rgba(255,68,102,.25)'; ctx.lineWidth = 34; ctx.beginPath(); ctx.arc(0,0,R,0,TAU); ctx.stroke();
-    ctx.strokeStyle = '#FF4466'; ctx.lineWidth = 7; ctx.beginPath(); ctx.arc(0,0,R,0,TAU); ctx.stroke();
+    ctx.save(); ctx.beginPath(); ctx.arc(0,0,R,0,TAU); ctx.clip();
+    ctx.drawImage(FLOOR, -R, -R, R*2, R*2);
+    ctx.fillStyle = scales; ctx.fillRect(x0, y0, x1-x0, y1-y0);
+    ctx.restore();
+    ctx.beginPath(); ctx.arc(0,0,R,0,TAU);           // the wall
+    ctx.strokeStyle = 'rgba(153,69,255,.16)'; ctx.lineWidth = 70; ctx.stroke();
+    ctx.strokeStyle = 'rgba(153,69,255,.4)'; ctx.lineWidth = 30; ctx.stroke();
+    ctx.strokeStyle = '#E4D2FF'; ctx.lineWidth = 7; ctx.stroke();
 
     for(const c of world.coins){
       if(c.x < x0-30 || c.x > x1+30 || c.y < y0-30 || c.y > y1+30) continue;
       const left = c.exp - world.time;
-      const d = Sim.coinRadius(c.v)*64/18*(left < 3 ? .5 + left/6 : 1);
+      const d = Sim.coinRadius(c.v)*4.4*(left < 3 ? .5 + left/6 : 1)*(1 + .09*Math.sin(world.time*4 + c.x));
       ctx.drawImage(c.ambient ? COIN : BAGCOIN, c.x-d/2, c.y-d/2, d, d);
     }
     for(const s of world.snakes) if(s.alive && s.id) drawSnake(s,f,x0,y0,x1,y1);
     if(me.alive) drawSnake(me,f,x0,y0,x1,y1);
+    for(const p of pops){
+      const t = (world.time-p.at)/.35, d = 14+t*34;
+      ctx.globalAlpha = 1-t; ctx.fillStyle = '#B9FFE2';
+      for(let i = 0; i < 6; i++){ const a = p.a+i*TAU/6; ctx.beginPath(); ctx.arc(p.x+Math.cos(a)*d, p.y+Math.sin(a)*d, 4*(1-t)+.5, 0, TAU); ctx.fill(); }
+    }
+    ctx.globalAlpha = 1;
 
     ctx.setTransform(dpr,0,0,dpr,0,0);
     if(state === 'play' && stickId !== null){
@@ -656,7 +740,7 @@ const Sim = ((Math) => {
     }
     if(state !== 'idle'){                            // small map, bottom left
       const m = Math.min(46, Math.min(W,H)*.11), mx = 20+m, my = H-28-m;
-      ctx.fillStyle = 'rgba(15,15,30,.7)'; ctx.strokeStyle = 'rgba(255,68,102,.6)'; ctx.lineWidth = 1.5;
+      ctx.fillStyle = 'rgba(15,15,30,.7)'; ctx.strokeStyle = 'rgba(201,166,255,.7)'; ctx.lineWidth = 1.5;
       ctx.beginPath(); ctx.arc(mx,my,m,0,TAU); ctx.fill(); ctx.stroke();
       for(const s of world.snakes) if(s.alive){
         ctx.fillStyle = colorOf(s); ctx.beginPath();
@@ -689,6 +773,16 @@ const Sim = ((Math) => {
           turn: (keys.right ? 1 : 0) - (keys.left ? 1 : 0),
           boost: keys.boost || mouseBoost || touchBoost
         });
+        while(pops.length && world.time - pops[0].at >= .35) pops.shift();
+        const me = world.snakes[0];
+        for(const ev of world.events) if(ev.type === 'eat') pops.push({x:me.x, y:me.y, a:me.heading, at:world.time});
+        for(const s of world.snakes){
+          const turn = (keys.right ? 1 : 0) - (keys.left ? 1 : 0);
+          const to = s.id ? s.target : turn ? s.heading+turn : (mode === 'mouse' || mode === 'stick') && angle !== null ? angle : s.heading;
+          const want = Math.max(-1.1, Math.min(1.1, Math.atan2(Math.sin(to-s.heading), Math.cos(to-s.heading))));
+          look[s.id] += (want-look[s.id])*.2;
+          const r = Sim.radius(s.bag); girth[s.id] += (r-girth[s.id])*(girth[s.id] ? .05 : 1);
+        }
         if(state === 'play') for(const ev of world.events) if(ev.type === 'death' && ev.id === 0){ died(ev); break; }
       }
       acc = Math.min(acc, Sim.CONFIG.DT);
