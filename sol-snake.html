@@ -65,8 +65,9 @@
 
 <div class="hud" id="stats">
   <div class="label">YOUR BAG</div>
-  <div id="bag">10</div>
-  <div class="sub"><span id="rank">–</span> · best <span id="best">0</span></div>
+  <div id="bag">1.00</div>
+  <div class="sub"><span id="rank">–</span></div>
+  <div class="sub">best <span id="best">0.00</span></div>
 </div>
 <div class="hud" id="board"></div>
 <button id="boost" type="button" tabindex="-1">BOOST</button>
@@ -75,6 +76,7 @@
   <h1><b>SOL</b> SNAKE</h1>
   <p>Eat SOL. Grow your bag. Don't run into anybody else.</p>
   <p class="how" id="how"></p>
+  <p class="how">Just for fun. No real SOL.</p>
   <button class="go" id="startBtn" type="button">Play</button>
 </div></div>
 
@@ -95,22 +97,24 @@
 const Sim = ((Math) => {
   'use strict';
   const hypot = (a, b) => Math.sqrt(a*a + b*b);   // much faster than Math.hypot
+  // Bags and coins are whole hundredths of a SOL (100 = 1.00), so amounts never drift
   const CONFIG = {
     ARENA_R:1800, DT:1/60, BOTS:14, HUNTERS:4,
-    SPEED:180, BOOST:1.75, BOOST_START:12, BOOST_FLOOR:10, BOOST_EVERY:0.5,
-    START_BAG:10, BOT_BAG_MIN:10, BOT_BAG_MAX:60, RESPAWN:2,
-    R_BASE:10, R_MAX:26, LEN_BASE:80, LEN_PER:5, LEN_MAX:2400, SPACING:8,
-    TURN_MAX:3.6, TURN_PER:0.004, TURN_MIN:2.2,
+    SPEED:180, BOOST:1.75, BOOST_START:120, BOOST_FLOOR:100, BOOST_EVERY:0.5, BOOST_BURN:10,
+    START_BAG:100, BOT_BAG_MIN:100, BOT_BAG_MAX:600, RESPAWN:2,
+    R_BASE:10, R_MAX:26, LEN_BASE:80, LEN_PER:0.5, LEN_MAX:2400, SPACING:8,
+    TURN_MAX:3.6, TURN_PER:0.0004, TURN_MIN:2.2,
     COINS:350, COIN_PICK:6, SPILL:0.7, SPILL_TTL:25, JITTER:12, SAFE_COIN:150,
-    EDGE_TURN:250, HUNT_RANGE:350, HUNT_LEAD:120, HUNT_BAG:25,
+    EDGE_TURN:250, HUNT_RANGE:350, HUNT_LEAD:120, HUNT_BAG:250, CHASE:30,
+    COIN_MIX:[[3,.45],[5,.25],[10,.15],[25,.10],[50,.04],[100,.01]],     // amount, share of the floor
   };
   const TAU = Math.PI*2, CAP = 304, CELL = 64;
   const HALF = Math.ceil((CONFIG.ARENA_R + 64)/CELL), GW = HALF*2;
   const NAMES = ['Paper Paulie','Bag Holder','Gas Fee','Wen','Rug Pete','Moon Boy','Degen Dave',
     'Night Shift','Slippage','Big Dip','Cold Wallet','Top Signal','Airdrop Al','Fumble'];
 
-  const radius = bag => Math.min(CONFIG.R_MAX, CONFIG.R_BASE + Math.sqrt(bag));
-  const coinRadius = v => Math.min(14, 5 + 2*Math.sqrt(v));
+  const radius = bag => Math.min(CONFIG.R_MAX, CONFIG.R_BASE + Math.sqrt(bag/10));
+  const coinRadius = v => Math.min(16, 3.2 + 1.15*Math.sqrt(v));
   const bodyPoints = bag => Math.ceil(Math.min(CONFIG.LEN_MAX, CONFIG.LEN_BASE + CONFIG.LEN_PER*bag)/CONFIG.SPACING);
   const turnRate = bag => Math.max(CONFIG.TURN_MIN, CONFIG.TURN_MAX - CONFIG.TURN_PER*bag);
   const wrap = a => { a %= TAU; return a > Math.PI ? a - TAU : a < -Math.PI ? a + TAU : a; };
@@ -176,13 +180,18 @@ const Sim = ((Math) => {
     const last = w.coins.pop();
     if(i < w.coins.length) w.coins[i] = last;
   }
+  function floorCoin(w){
+    let roll = rand(w);
+    for(const [v, share] of CONFIG.COIN_MIX){ if(roll < share) return v; roll -= share; }
+    return CONFIG.COIN_MIX[0][0];
+  }
   function refill(w){
     const p = w.snakes[0];
     while(w.ambient < CONFIG.COINS){
       let spot = randomSpot(w, CONFIG.ARENA_R*0.95);
       for(let t = 0; t < 10 && p.alive && hypot(spot[0]-p.x, spot[1]-p.y) < CONFIG.SAFE_COIN; t++)
         spot = randomSpot(w, CONFIG.ARENA_R*0.95);
-      addCoin(w, spot[0], spot[1], 1, true);
+      addCoin(w, spot[0], spot[1], floorCoin(w), true);
     }
   }
 
@@ -291,7 +300,7 @@ const Sim = ((Math) => {
         }
         if(pick){
           want = Math.atan2(pick.y-s.y, pick.x-s.x);
-          boost = pick.v >= 3 && s.bag >= CONFIG.HUNT_BAG && hypot(pick.x-s.x, pick.y-s.y) > 150;
+          boost = pick.v >= CONFIG.CHASE && s.bag >= CONFIG.HUNT_BAG && hypot(pick.x-s.x, pick.y-s.y) > 150;
         } else {
           b.wander = wrap(b.wander + (rand(w)-0.5)*0.8);
           want = s.heading + b.wander*0.3;
@@ -328,8 +337,9 @@ const Sim = ((Math) => {
       s.boostT += dt;
       if(s.boostT >= CONFIG.BOOST_EVERY - 1e-9){
         s.boostT -= CONFIG.BOOST_EVERY;
-        s.bag--;
-        addCoin(w, ptX(s,s.n-1), ptY(s,s.n-1), 1, false);
+        const burn = Math.min(CONFIG.BOOST_BURN, s.bag - CONFIG.BOOST_FLOOR);   // never below the floor
+        s.bag -= burn;
+        addCoin(w, ptX(s,s.n-1), ptY(s,s.n-1), burn, false);
       }
     }
     s.n = Math.min(s.n, bodyPoints(s.bag));
@@ -366,7 +376,7 @@ const Sim = ((Math) => {
   function spill(w, s){
     const total = Math.floor(CONFIG.SPILL*s.bag);
     if(total < 1) return;
-    const pieces = Math.min(total, Math.max(6, Math.min(60, Math.ceil(total/5))));
+    const pieces = Math.min(total, Math.max(6, Math.min(60, Math.ceil(total/50))));
     for(let i = 0; i < pieces; i++){
       const v = Math.floor(total*(i+1)/pieces) - Math.floor(total*i/pieces);
       const at = Math.floor(i*s.n/pieces);
@@ -443,8 +453,10 @@ const Sim = ((Math) => {
     get(k){ try { return localStorage.getItem(k); } catch(e){ return null; } },
     set(k,v){ try { localStorage.setItem(k,v); } catch(e){} }
   };
-  let best = parseInt(store.get('solSnakeBest')) || 0;
-  $('best').textContent = best;
+  const sol = v => (v/100).toFixed(2);              // hundredths to "1.25"
+  // Bests from before the small coins were whole numbers, worth a tenth each now
+  let best = parseInt(store.get('solSnakeBest100')) || (parseInt(store.get('solSnakeBest')) || 0)*10;
+  $('best').textContent = sol(best);
 
   const seed = () => (Math.random()*4294967296) | 0;
   let state = 'idle', world = Sim.createWorld(seed(), {player:false});
@@ -550,7 +562,7 @@ const Sim = ((Math) => {
   function setState(s){ state = s; document.body.classList.toggle('playing', s === 'play'); }
   function start(){
     if(state === 'play' || (state === 'dead' && performance.now() - deadAt < 600)) return;
-    letGo(); world = Sim.createWorld(seed()); acc = 0; last = 0; pops.length = 0; look.fill(0); girth.fill(0);
+    letGo(); world = Sim.createWorld(seed()); acc = 0; last = 0; pops.length = 0; gain.v = 0; gain.at = -9; look.fill(0); girth.fill(0);
     if(document.activeElement) document.activeElement.blur();
     show(null); setState('play');
   }
@@ -558,10 +570,10 @@ const Sim = ((Math) => {
   function resume(){ if(state === 'pause'){ letGo(); last = 0; show(null); setState('play'); } }
   function died(ev){
     const me = world.snakes[0];
-    if(me.peak > best){ best = me.peak; store.set('solSnakeBest', best); $('best').textContent = best; }
+    if(me.peak > best){ best = me.peak; store.set('solSnakeBest100', best); $('best').textContent = sol(best); }
     $('deadBy').textContent = ev.by < 0 ? 'You hit the wall' : world.snakes[ev.by].name + ' got your bag';
-    $('deadBag').textContent = ev.bag + ' SOL';
-    $('deadInfo').textContent = 'Biggest bag this run: ' + me.peak + ' · Your best: ' + best;
+    $('deadBag').textContent = sol(ev.bag) + ' SOL';
+    $('deadInfo').textContent = 'Biggest bag this run: ' + sol(me.peak) + ' · Your best: ' + sol(best);
     deadAt = performance.now(); letGo(); setState('dead'); show('deadCard');
     $('againBtn').disabled = true;
     setTimeout(() => { $('againBtn').disabled = false; }, 600);
@@ -610,6 +622,8 @@ const Sim = ((Math) => {
   const COIN = coinSprite('#19FB9B', ['#8CFFD0','#12B873'], '#5A22B8');
   const BAGCOIN = coinSprite('#C9A6FF', ['#FFFFFF','#C9A6FF'], '#7A2BE0');   // spilled from a burst bag
 
+  const BIGCOIN = coinSprite('#19FB9B', ['#FFFFFF','#19FB9B'], '#9945FF');   // 0.50 and up
+
   // Floor: soft purple and green light under dark scales
   const FLOOR = sprite(512, 512, g => {
     g.fillStyle = '#080612'; g.fillRect(0,0,512,512);
@@ -636,6 +650,7 @@ const Sim = ((Math) => {
 
   const look = world.snakes.map(() => 0);           // where each snake's eyes point, eased
   const girth = world.snakes.map(() => 0);          // eased size, so the balls don't jump when a snake eats
+  const gain = {v:0, at:-9};                        // the +0.05 over your head, adds up while you keep eating
   const pops = [];                                  // little bursts where you ate
 
   function drawSnake(s, f, x0, y0, x1, y1){
@@ -691,7 +706,7 @@ const Sim = ((Math) => {
     }
     if(s.id){
       ctx.fillStyle = 'rgba(224,224,255,.85)'; ctx.font = '600 20px ui-monospace, Menlo, monospace';
-      ctx.textAlign = 'center'; ctx.fillText(s.name + ' ' + s.bag, hx, hy - r - 18);
+      ctx.textAlign = 'center'; ctx.fillText(s.name + ' ' + sol(s.bag), hx, hy - r - 18);
     }
   }
 
@@ -701,7 +716,7 @@ const Sim = ((Math) => {
     if(state === 'idle'){ focus = world.snakes[1]; for(const s of world.snakes) if(s.alive && s.bag > focus.bag) focus = s; }
     const tx = focus.px+(focus.x-focus.px)*f, ty = focus.py+(focus.y-focus.py)*f;
     if(state === 'idle'){ camX += (tx-camX)*.03; camY += (ty-camY)*.03; } else { camX = tx; camY = ty; }
-    const want = 1100 + Math.min(500, 1.5*focus.bag);
+    const want = 1100 + Math.min(500, 0.15*focus.bag);
     view = view ? view + (want-view)*.05 : want;
     const z = Math.max(W,H)/view, x0 = camX-W/2/z, y0 = camY-H/2/z, x1 = camX+W/2/z, y1 = camY+H/2/z;
 
@@ -721,7 +736,9 @@ const Sim = ((Math) => {
       if(c.x < x0-30 || c.x > x1+30 || c.y < y0-30 || c.y > y1+30) continue;
       const left = c.exp - world.time;
       const d = Sim.coinRadius(c.v)*4.4*(left < 3 ? .5 + left/6 : 1)*(1 + .09*Math.sin(world.time*4 + c.x));
-      ctx.drawImage(c.ambient ? COIN : BAGCOIN, c.x-d/2, c.y-d/2, d, d);
+      const big = c.ambient && c.v >= 50, img = !c.ambient ? BAGCOIN : big ? BIGCOIN : COIN;
+      if(big){ ctx.globalAlpha = .4; ctx.drawImage(img, c.x-d*.85, c.y-d*.85, d*1.7, d*1.7); ctx.globalAlpha = 1; }
+      ctx.drawImage(img, c.x-d/2, c.y-d/2, d, d);
     }
     for(const s of world.snakes) if(s.alive && s.id) drawSnake(s,f,x0,y0,x1,y1);
     if(me.alive) drawSnake(me,f,x0,y0,x1,y1);
@@ -729,6 +746,14 @@ const Sim = ((Math) => {
       const t = (world.time-p.at)/.35, d = 14+t*34;
       ctx.globalAlpha = 1-t; ctx.fillStyle = '#B9FFE2';
       for(let i = 0; i < 6; i++){ const a = p.a+i*TAU/6; ctx.beginPath(); ctx.arc(p.x+Math.cos(a)*d, p.y+Math.sin(a)*d, 4*(1-t)+.5, 0, TAU); ctx.fill(); }
+    }
+    const gt = (world.time-gain.at)/.9;
+    if(me.alive && gt < 1){
+      ctx.globalAlpha = Math.min(1, 2-2*gt); ctx.textAlign = 'center';
+      ctx.font = '800 ' + Math.round(22+Math.min(16, Math.sqrt(gain.v))) + 'px ui-monospace, Menlo, monospace';
+      const gy = ty - Sim.radius(me.bag) - 20 - gt*16;
+      ctx.lineWidth = 5; ctx.lineJoin = 'round'; ctx.strokeStyle = '#080612'; ctx.strokeText('+' + sol(gain.v), tx, gy);
+      ctx.fillStyle = '#8CFFD0'; ctx.fillText('+' + sol(gain.v), tx, gy);
     }
     ctx.globalAlpha = 1;
 
@@ -751,11 +776,11 @@ const Sim = ((Math) => {
 
   function hud(){
     const me = world.snakes[0], order = world.snakes.filter(s => s.alive).sort((a,b) => b.bag-a.bag || a.id-b.id);
-    if(state === 'play'){ $('bag').textContent = me.bag; $('rank').textContent = '#' + (order.indexOf(me)+1) + ' of ' + order.length; }
+    if(state === 'play'){ $('bag').textContent = sol(me.bag); $('rank').textContent = '#' + (order.indexOf(me)+1) + ' of ' + order.length; }
     $('board').replaceChildren(...order.slice(0,5).map((s,i) => {
       const row = document.createElement('div'), a = document.createElement('span'), b = document.createElement('span');
       row.className = 'row' + (s.id ? '' : ' you');
-      a.textContent = (i+1) + ' ' + s.name; b.textContent = s.bag; row.append(a,b);
+      a.textContent = (i+1) + ' ' + s.name; b.textContent = sol(s.bag); row.append(a,b);
       return row;
     }));
   }
@@ -775,7 +800,10 @@ const Sim = ((Math) => {
         });
         while(pops.length && world.time - pops[0].at >= .35) pops.shift();
         const me = world.snakes[0];
-        for(const ev of world.events) if(ev.type === 'eat') pops.push({x:me.x, y:me.y, a:me.heading, at:world.time});
+        for(const ev of world.events) if(ev.type === 'eat'){
+          pops.push({x:me.x, y:me.y, a:me.heading, at:world.time});
+          gain.v = world.time - gain.at < .45 ? gain.v + ev.v : ev.v; gain.at = world.time;
+        }
         for(const s of world.snakes){
           const turn = (keys.right ? 1 : 0) - (keys.left ? 1 : 0);
           const to = s.id ? s.target : turn ? s.heading+turn : (mode === 'mouse' || mode === 'stick') && angle !== null ? angle : s.heading;

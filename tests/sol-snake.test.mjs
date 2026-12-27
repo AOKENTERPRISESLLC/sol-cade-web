@@ -36,24 +36,43 @@ test('page: rules are sealed off and the UI uses them', () => {
 });
 
 test('numbers match the reviewed plan', () => {
-  assert.deepEqual([C.ARENA_R, C.COINS, C.BOTS, C.SPILL, C.BOOST, 1/C.BOOST_EVERY, C.SPEED], [1800, 350, 14, 0.7, 1.75, 2, 180]);
+  assert.deepEqual([C.ARENA_R, C.COINS, C.BOTS, C.SPILL, C.BOOST, C.BOOST_BURN/C.BOOST_EVERY, C.SPEED], [1800, 350, 14, 0.7, 1.75, 20, 180]);
   assert.ok(C.SPACING <= 0.65*Sim.radius(C.BOOST_FLOOR), 'body has no gaps');
 });
 
-test('a new game: you in the middle with 10, 14 others at least 500 away', () => {
+test('a new game: you in the middle with 1.00, 14 others at least 500 away', () => {
   for(let seed = 0; seed < 50; seed++){
     const w = Sim.createWorld(seed), p = w.snakes[0];
-    assert.deepEqual([p.x, p.y, p.bag, w.snakes.length, w.coins.length], [0, 0, 10, 15, 350]);
+    assert.deepEqual([p.x, p.y, p.bag, w.snakes.length, w.coins.length], [0, 0, 100, 15, 350]);
     for(const s of w.snakes.slice(1)) assert.ok(Math.hypot(s.x, s.y) >= 500);
   }
 });
 
-test('eating a coin adds 1 and the floor is topped back up', () => {
-  const w = bare([0,0,0,10]);
-  w.coins[0].x = 40; w.coins[0].y = 0;
+test('eating a coin adds its value and the floor is topped back up', () => {
+  const w = bare([0,0,0,100]);
+  w.coins[0].x = 40; w.coins[0].y = 0; w.coins[0].v = 25;
   run(w, 20);
-  assert.equal(w.snakes[0].bag, 11);
+  assert.equal(w.snakes[0].bag, 125);
   assert.equal(w.ambient, 350);
+});
+
+test('floor coins: the six agreed amounts, in the agreed mix, worth about 0.10 each', () => {
+  const n = {}; let total = 0, sum = 0;
+  for(let seed = 0; seed < 200; seed++) for(const c of Sim.createWorld(seed).coins){ n[c.v] = (n[c.v]||0)+1; total++; sum += c.v; }
+  const want = {3:.45, 5:.25, 10:.15, 25:.10, 50:.04, 100:.01};
+  assert.deepEqual(Object.keys(n).sort(), Object.keys(want).sort());
+  for(const v in want) assert.ok(Math.abs(n[v]/total - want[v]) < .01, `${v}: ${n[v]/total}`);
+  assert.ok(Math.abs(sum/total - 9.6) < .3, `average ${sum/total}`);
+  const r = [3,5,10,25,50,100].map(Sim.coinRadius);
+  for(let i = 1; i < r.length; i++) assert.ok(r[i] > r[i-1], 'worth more, looks bigger');
+});
+
+test('sizes and turning match the version Robert liked, at a tenth of the number', () => {
+  for(const old of [10,30,60,150,400,900]){
+    assert.ok(Math.abs(Sim.radius(old*10) - Math.min(26, 10+Math.sqrt(old))) < 1e-9);
+    assert.equal(Sim.bodyPoints(old*10), Math.ceil(Math.min(2400, 80+5*old)/8));
+    assert.ok(Math.abs(Sim.turnRate(old*10) - Math.max(2.2, 3.6-.004*old)) < 1e-9);
+  }
 });
 
 test('steering from inputs alone finds food', () => {
@@ -68,21 +87,21 @@ test('steering from inputs alone finds food', () => {
     }
     Sim.step(w, {targetAngle: Math.atan2(near.y-p.y, near.x-p.x), turn:0, boost:false});
   }
-  assert.ok(w.snakes[0].alive && w.snakes[0].bag >= 18, `bag ${w.snakes[0].bag}`);
+  assert.ok(w.snakes[0].alive && w.snakes[0].bag >= 180, `bag ${w.snakes[0].bag}`);
 });
 
 test('hitting a body kills you, spills exactly 70%, not edible the same step', () => {
-  const w = bare([0,-100,Math.PI/2,53], [120,0,0,60]);   // 1 lies across 0's path
+  const w = bare([0,-100,Math.PI/2,533], [120,0,0,600]);   // 1 lies across 0's path
   let d = [];
   while(!d.length && w.tick < 200) d = run(w, 1);
   assert.deepEqual([d[0].id, d[0].by], [0, 1]);
-  assert.equal(loose(w).reduce((a,c) => a+c.v, 0), Math.floor(0.7*53));
-  assert.equal(w.snakes[1].bag, 60);
+  assert.equal(loose(w).reduce((a,c) => a+c.v, 0), Math.floor(0.7*533));
+  assert.equal(w.snakes[1].bag, 600);
   assert.equal(w.snakes[1].kills, 1);
 });
 
 test('spill adds up for every bag size', () => {
-  for(const bag of [1,2,8,9,10,11,37,100,428,429,1000,5000]){
+  for(const bag of [1,2,9,11,93,100,101,137,373,1000,4280,4290,10000,50000]){
     const w = bare([1790,0,0,bag]);
     run(w, 1);
     const l = loose(w);
@@ -92,68 +111,70 @@ test('spill adds up for every bag size', () => {
 });
 
 test('your own body never hurts you', () => {
-  const w = bare([0,0,0,400]);
+  const w = bare([0,0,0,4000]);
   assert.equal(run(w, 1200, {turn:1}).length, 0);
 });
 
 test('the wall kills', () => {
-  const w = bare([1700,0,0,10]);
+  const w = bare([1700,0,0,100]);
   const d = run(w, 60);
   assert.deepEqual(d.map(e => [e.id, e.by]), [[0,-1]]);
 });
 
 test('head to head: smaller loses, equal both lose', () => {
-  assert.deepEqual(run(bare([-100,0,0,30],[100,0,Math.PI,20]), 60).map(e => e.id), [1]);
-  assert.deepEqual(run(bare([-100,0,0,20],[100,0,Math.PI,20]), 60).map(e => e.id), [0,1]);
+  assert.deepEqual(run(bare([-100,0,0,300],[100,0,Math.PI,200]), 60).map(e => e.id), [1]);
+  assert.deepEqual(run(bare([-100,0,0,200],[100,0,Math.PI,200]), 60).map(e => e.id), [0,1]);
 });
 
 test('several crashes in one step all count, once each', () => {
   // 0 runs into 1 while 1 runs into 2
-  const w = bare([-60,-28,Math.PI/2,10], [0,0,0,10], [31,60,Math.PI/2,40]);
+  const w = bare([-60,-28,Math.PI/2,100], [0,0,0,100], [31,60,Math.PI/2,400]);
   Sim.step(w, null);
   assert.deepEqual(deaths(w).map(e => [e.id, e.by]), [[0,1],[1,2]]);
-  assert.equal(w.coins.filter(c => !c.ambient).reduce((a,c) => a+c.v, 0), 14);
+  assert.equal(w.coins.filter(c => !c.ambient).reduce((a,c) => a+c.v, 0), 140);
 });
 
 test('a boosting snake never slips through a thin body, from any angle', () => {
   for(let deg = 0; deg < 360; deg += 5) for(let off = 0; off < 8; off += 2){
     const a = deg*Math.PI/180;
-    const w = bare([0,0,0,40], [4000,0,0,10]);
+    const w = bare([0,0,0,400], [4000,0,0,100]);
     const wall = w.snakes[1];
-    Sim.placeSnake(w, wall, 60, 0, 0, 10, true);         // body runs from x=60 back past x=-60
+    Sim.placeSnake(w, wall, 60, 0, 0, 100, true);         // body runs from x=60 back past x=-60
     const mid = -20 + off;
-    Sim.placeSnake(w, w.snakes[0], mid - Math.cos(a)*200, -Math.sin(a)*200, a, 40, false);
+    Sim.placeSnake(w, w.snakes[0], mid - Math.cos(a)*200, -Math.sin(a)*200, a, 400, false);
     // hold the other snake still so the aim is exact
     let hit = false;
     for(let i = 0; i < 60 && !hit; i++){
       Sim.step(w, {targetAngle:a, turn:0, boost:true});
       hit = deaths(w).length > 0;
-      if(!hit) Sim.placeSnake(w, wall, 60, 0, 0, 10, true);
+      if(!hit) Sim.placeSnake(w, wall, 60, 0, 0, 100, true);
     }
     assert.ok(hit, `slipped through at ${deg} degrees`);
   }
 });
 
-test('boost: starts at 12, stops at 10, burns 2 a second from the tail, 1.75x speed', () => {
-  let w = bare([-1000,0,0,11]);
+test('boost: starts at 1.20, stops at 1.00, burns 0.20 a second from the tail, 1.75x speed', () => {
+  let w = bare([-1000,0,0,119]);
   run(w, 60, {boost:true});
-  assert.equal(w.snakes[0].bag, 11);
+  assert.equal(w.snakes[0].bag, 119);
   assert.ok(Math.abs(w.snakes[0].x + 1000 - 180) < 1e-6);
 
-  w = bare([-1000,0,0,30]);
+  w = bare([-1000,0,0,300]);
   run(w, 60, {boost:true});
-  assert.equal(w.snakes[0].bag, 28);
+  assert.equal(w.snakes[0].bag, 280);
   assert.ok(Math.abs(w.snakes[0].x + 1000 - 315) < 1e-6);
   assert.ok(loose(w).every(c => c.x < w.snakes[0].x - 150), 'coins drop at the tail');
 
-  w = bare([-1000,0,0,12]);
+  w = bare([-1000,0,0,123]);                           // an odd amount still stops at exactly 1.00
   run(w, 300, {boost:true});
-  assert.equal(w.snakes[0].bag, 10);
+  assert.equal(w.snakes[0].bag, 100);
+  assert.equal(loose(w).reduce((a,c) => a+c.v, 0), 23);
+  assert.ok(loose(w).every(c => c.v > 0));
   assert.equal(w.snakes[0].boosting, false);
 });
 
 test('dropped coins fade after 25 seconds', () => {
-  const w = bare([1790,0,0,50]);
+  const w = bare([1790,0,0,500]);
   run(w, 1);
   assert.ok(loose(w).length > 0);
   run(w, 24*60); assert.ok(loose(w).length > 0);
@@ -166,7 +187,7 @@ test('snakes come back after 2 seconds, never on top of anyone', () => {
     const w = Sim.createWorld(seed);
     for(let round = 0; round < 10; round++){
       const s = w.snakes[1 + (seed+round) % 14];
-      Sim.placeSnake(w, w.snakes[0], 0, 0, 0, 10, false);
+      Sim.placeSnake(w, w.snakes[0], 0, 0, 0, 100, false);
       s.alive = false; s.respawnAt = w.time;
       Sim.step(w, null);
       if(!s.alive) continue;
@@ -181,7 +202,7 @@ test('snakes come back after 2 seconds, never on top of anyone', () => {
     }
   }
   assert.ok(tight/count < 0.02, `${tight} of ${count} missed the full gap`);
-  const w = bare([1790,0,0,10]);
+  const w = bare([1790,0,0,100]);
   run(w, 1);
   assert.ok(Math.abs(w.snakes[0].respawnAt - w.time - 2) < 1e-9);
 });
