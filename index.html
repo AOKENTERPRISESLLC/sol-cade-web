@@ -243,6 +243,14 @@
       <div class="game-art" id="art-rugged"></div>
       <a href="rugged.html" class="play-btn" style="border-color:#cc0000;color:#cc0000;" onmouseover="this.style.background='#cc0000';this.style.color='#0a0a0a'" onmouseout="this.style.background='transparent';this.style.color='#cc0000'">Play</a>
     </div>
+
+    <div class="game-card" data-href="sol-snake.html">
+      <div class="card-accent" style="background:linear-gradient(135deg,var(--sol-purple),transparent);"></div>
+      <div class="game-genre">Snake Battle</div>
+      <div class="game-title" style="color:var(--sol-purple);">SOL<br>Snake</div>
+      <div class="game-art" id="art-snake"></div>
+      <a href="sol-snake.html" class="play-btn">Play</a>
+    </div>
   </div>
 
   <div id="dots"></div>
@@ -371,10 +379,26 @@ function drawRuggedArt(container){
   x.font='bold 10px Courier New'; x.fillText('dev has left the chat',38,90);
 }
 
+function drawSnakeArt(container){
+  const c=document.createElement('canvas');
+  c.width=200; c.height=100;
+  container.appendChild(c);
+  const x=c.getContext('2d');
+  const dot=(px,py,r,clr)=>{ x.fillStyle=clr; x.beginPath(); x.arc(px,py,r,0,Math.PI*2); x.fill(); };
+  // Coins ahead of the snake
+  [[158,40],[176,52],[188,34]].forEach(([px,py])=>dot(px,py,4,'#14F195'));
+  // Body, tail to head
+  for(let i=0;i<=24;i++) dot(16+i*5, 52+Math.sin(i*.42)*22, 9, i%4<2?'#9945FF':'#B77BFF');
+  // Eyes
+  dot(139,34,3.2,'#fff'); dot(139,44,3.2,'#fff');
+  dot(140,34,1.5,'#06060D'); dot(140,44,1.5,'#06060D');
+}
+
 drawInvaderArt(document.getElementById('art-invaders'));
 drawAsteroidArt(document.getElementById('art-asteroids'));
 drawBreakArt(document.getElementById('art-break'));
 drawRuggedArt(document.getElementById('art-rugged'));
+drawSnakeArt(document.getElementById('art-snake'));
 
 // ── Carousel ──
 const cards=document.querySelectorAll('.game-card');
